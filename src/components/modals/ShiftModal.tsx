@@ -2,6 +2,7 @@ import React from 'react';
 import type { Employee, WorkSchedule, WorkerAvailability, ShiftPreset } from '../../services/scheduler';
 import workplaces from '../../config/workplaces.json';
 import { formatDateString, formatMMDD, isOverEightHours, calculateDuration, hasSevenConsecutiveDays } from '../../utils/dateUtils';
+import { findSameDayScheduleConflicts } from '../../utils/scheduleIntegrity';
 
 interface ShiftModalProps {
   isOpen: boolean;
@@ -43,6 +44,7 @@ interface ShiftModalProps {
   handleClearAllSelected: () => void;
   setFormOriginalStartTime: (val: string | null) => void;
   setFormOriginalEndTime: (val: string | null) => void;
+  isSubmitting?: boolean;
 }
 
 export const ShiftModal: React.FC<ShiftModalProps> = ({
@@ -82,7 +84,8 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
   handleSelectTueThu,
   handleClearAllSelected,
   setFormOriginalStartTime,
-  setFormOriginalEndTime
+  setFormOriginalEndTime,
+  isSubmitting = false
 }) => {
   if (!isOpen) return null;
 
@@ -410,6 +413,48 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
             );
           })()}
 
+          {/* Same-day duplicate / overlapping shift warning */}
+          {(() => {
+            if (!employeeName.trim() || !startTime || !endTime) return null;
+            const checkDates = mode === 'create' ? selectedDates : [singleDate];
+            const conflictItems: { date: string; isExact: boolean; existingTimes: string[] }[] = [];
+
+            for (const d of checkDates) {
+              if (!d) continue;
+              const { sameDayShifts, exactDuplicates } = findSameDayScheduleConflicts(
+                schedules,
+                employeeName,
+                d,
+                startTime,
+                endTime,
+                mode === 'edit' ? editingId : null
+              );
+              if (sameDayShifts.length > 0) {
+                conflictItems.push({
+                  date: d,
+                  isExact: exactDuplicates.length > 0,
+                  existingTimes: sameDayShifts.map(s => `${s.startTime}-${s.endTime}`)
+                });
+              }
+            }
+
+            if (conflictItems.length === 0) return null;
+            const hasExact = conflictItems.some(c => c.isExact);
+            return (
+              <div className={`flex items-start gap-2.5 px-4 py-3 rounded-xl border ${hasExact ? 'bg-red-50 border-red-200' : 'bg-amber-50 border-amber-200'}`}>
+                <span className="text-base leading-none mt-0.5">{hasExact ? '🚫' : '⚠️'}</span>
+                <div className="space-y-0.5">
+                  <p className={`text-xs font-bold ${hasExact ? 'text-red-700' : 'text-amber-800'}`}>
+                    {hasExact ? '偵測到完全相同的重複班次（無法重複儲存）' : '該夥伴於所選日期已有排班'}
+                  </p>
+                  <p className={`text-[11px] leading-snug ${hasExact ? 'text-red-600' : 'text-amber-700'}`}>
+                    {conflictItems.map(c => `${c.date} (${c.existingTimes.join('、')})`).join('；')}
+                  </p>
+                </div>
+              </div>
+            );
+          })()}
+
           {/* Off-day conflict warning */}
           {(() => {
             if (!employeeName.trim()) return null;
@@ -493,9 +538,10 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
             )}
             <button
               type="submit"
-              className="flex-1 bg-[#795548] hover:bg-[#5D4037] text-white font-semibold px-4 py-3 rounded-xl transition-all shadow-lg shadow-[#795548]/10 cursor-pointer text-center text-sm"
+              disabled={isSubmitting}
+              className="flex-1 bg-[#795548] hover:bg-[#5D4037] disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold px-4 py-3 rounded-xl transition-all shadow-lg shadow-[#795548]/10 cursor-pointer text-center text-sm"
             >
-              儲存
+              {isSubmitting ? '儲存中...' : '儲存'}
             </button>
           </div>
         </form>

@@ -298,6 +298,17 @@ export async function runAIScheduler(options: RunAIScheduleOptions): Promise<Pro
     const empKey = item.employeeName.trim().toLowerCase();
     if (!empWorkDates[empKey]) empWorkDates[empKey] = new Set();
 
+    // Guard 0: Prevent assigning the same employee multiple shifts on the same date or reusing an availabilityId
+    const alreadyScheduledSameDay = activeSchedules.some(
+      s =>
+        (item.availabilityId && s.availabilityId === item.availabilityId) ||
+        (s.date === item.date && s.employeeName.trim().toLowerCase() === empKey)
+    );
+    if (alreadyScheduledSameDay) {
+      console.warn(`🛡️ AI Safeguard: Dropped duplicate same-day shift for ${item.employeeName} on ${item.date}`);
+      continue;
+    }
+
     // Guard 1: 7 consecutive days rest law
     const candidateDates = Array.from(new Set([...Array.from(empWorkDates[empKey]), item.date]));
     if (hasSevenConsecutiveDays(candidateDates)) {

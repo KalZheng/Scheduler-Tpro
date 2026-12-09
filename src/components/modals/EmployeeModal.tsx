@@ -31,6 +31,7 @@ interface EmployeeModalProps {
   handleDropToAvailable: (e: React.DragEvent) => void;
   handleDropToTraining: (e: React.DragEvent) => void;
   handleDropToTrained: (e: React.DragEvent) => void;
+  isSubmitting?: boolean;
 }
 
 export const EmployeeModal: React.FC<EmployeeModalProps> = ({
@@ -60,7 +61,8 @@ export const EmployeeModal: React.FC<EmployeeModalProps> = ({
   handleDragStart,
   handleDropToAvailable,
   handleDropToTraining,
-  handleDropToTrained
+  handleDropToTrained,
+  isSubmitting = false
 }) => {
   if (!isOpen) return null;
 
@@ -339,9 +341,10 @@ export const EmployeeModal: React.FC<EmployeeModalProps> = ({
             </button>
             <button
               type="submit"
-              className="flex-1 bg-[#795548] hover:bg-[#5D4037] text-white font-semibold px-4 py-3 rounded-xl transition-all shadow-lg shadow-[#795548]/10 cursor-pointer text-center text-sm"
+              disabled={isSubmitting}
+              className="flex-1 bg-[#795548] hover:bg-[#5D4037] disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold px-4 py-3 rounded-xl transition-all shadow-lg shadow-[#795548]/10 cursor-pointer text-center text-sm"
             >
-              儲存員工
+              {isSubmitting ? '儲存中...' : '儲存員工'}
             </button>
           </div>
         </form>
