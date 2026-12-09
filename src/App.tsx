@@ -10,6 +10,8 @@ import {
   addEmployee,
   updateEmployee,
   deleteEmployee,
+  renameEmployeeReferences,
+  backfillEmployeeIdsQuietly,
   updateDayNote,
   updateEmployeeOrder,
   updateAvailability,
@@ -39,6 +41,13 @@ import {
   compareTimeStrings,
   checkDayStaffingRequirement
 } from './utils/dateUtils';
+import {
+  normalizeEmployeeName,
+  findEmployeeByName,
+  findSameDayScheduleConflicts,
+  findExactDuplicateSchedules,
+  findOrphanedEmployeeNames
+} from './utils/scheduleIntegrity';
 import { exportToExcel, generateExcelWorkbook, generateExcelBuffer } from './utils/excelExport';
 
 import { ContextMenu } from './components/modals/ContextMenu';
@@ -179,6 +188,39 @@ function App() {
   const [isClearScheduleModalOpen, setIsClearScheduleModalOpen] = useState(false);
   const [employeeFormMode, setEmployeeFormMode] = useState<'create' | 'edit'>('create');
   const [editingEmployeeId, setEditingEmployeeId] = useState<string | null>(null);
+  const [isEmployeeSubmitting, setIsEmployeeSubmitting] = useState(false);
+  const isEmployeeSubmittingRef = useRef(false);
+  const [isShiftSubmitting, setIsShiftSubmitting] = useState(false);
+  const isShiftSubmittingRef = useRef(false);
+  const assigningAvailIdsRef = useRef<Set<string>>(new Set());
+  const isBatchApplyingRef = useRef(false);
+  const quietBackfillRanRef = useRef(false);
+
+  const resolveEmployeeIdByName = (name?: string): string | undefined => {
+    return findEmployeeByName(employees, name)?.id;
+  };
+
+  // Quietly backfill `employeeId` on unambiguous legacy schedules, availabilities, and punches
+  // once per authenticated manager session so old name-based records seamlessly upgrade to IDs.
+  useEffect(() => {
+    if (activeRole !== 'manager' || !isAuthenticated) return;
+    if (quietBackfillRanRef.current) return;
+    if (employees.length === 0) return;
+    if (schedules.length === 0 && availabilities.length === 0) return;
+
+    const hasLegacyWithoutId =
+      schedules.some(s => !s.employeeId) || availabilities.some(a => !a.employeeId);
+    if (!hasLegacyWithoutId) {
+      quietBackfillRanRef.current = true;
+      return;
+    }
+
+    quietBackfillRanRef.current = true;
+    backfillEmployeeIdsQuietly(employees, schedules, availabilities).catch((err) => {
+      console.warn('Quiet employeeId backfill skipped:', err);
+      quietBackfillRanRef.current = false;
+    });
+  }, [activeRole, isAuthenticated, employees, schedules, availabilities]);
 
   const [empName, setEmpName] = useState('');
   const [empPhone, setEmpPhone] = useState('');
@@ -199,13 +241,32 @@ function App() {
   const [empActiveFilter, setEmpActiveFilter] = useState<'all' | 'active' | 'inactive'>('active');
 
   const [workerName, setWorkerName] = useState(() => localStorage.getItem('scheduler_worker_name') || '');
+  const [workerId, setWorkerId] = useState(() => localStorage.getItem('scheduler_worker_id') || '');
   const [isWorkerVerified, setIsWorkerVerified] = useState(() => localStorage.getItem('scheduler_worker_verified') === 'true' && !!localStorage.getItem('scheduler_worker_name'));
   const [workerTab, setWorkerTab] = useState<'availability' | 'punch'>('availability');
 
-  const loggedInEmployee = employees.find(
-    emp => emp.name.trim().toLowerCase() === workerName.trim().toLowerCase() && emp.active !== false
-  );
+  const loggedInEmployee =
+    (workerId
+      ? employees.find(emp => emp.id === workerId && emp.active !== false)
+      : undefined) ||
+    employees.find(
+      emp => emp.name.trim().toLowerCase() === workerName.trim().toLowerCase() && emp.active !== false
+    );
   const isFullTime = loggedInEmployee?.status === '正式夥伴';
+
+  // Keep logged-in worker's cached name synchronized if manager renamed the employee
+  useEffect(() => {
+    if (!isWorkerVerified || !loggedInEmployee) return;
+    if (loggedInEmployee.id !== workerId) {
+      setWorkerId(loggedInEmployee.id);
+      localStorage.setItem('scheduler_worker_id', loggedInEmployee.id);
+    }
+    if (loggedInEmployee.name.trim() !== workerName.trim()) {
+      const syncedName = loggedInEmployee.name.trim();
+      setWorkerName(syncedName);
+      localStorage.setItem('scheduler_worker_name', syncedName);
+    }
+  }, [isWorkerVerified, loggedInEmployee, workerId, workerName]);
 
   const [selectedWorkerName, setSelectedWorkerName] = useState('');
   const [workerPhoneInput, setWorkerPhoneInput] = useState('');
@@ -362,17 +423,49 @@ function App() {
 
   const handleEmployeeSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!empName.trim()) {
+    if (isEmployeeSubmittingRef.current) return;
+
+    const trimmedName = empName.trim();
+    const trimmedPhone = empPhone.trim();
+    if (!trimmedName) {
       alert('請輸入員工姓名');
       return;
     }
-    if (!empPhone.trim()) {
+    if (!trimmedPhone) {
       alert('請輸入聯絡電話');
       return;
     }
+
+    const normalizedName = normalizeEmployeeName(trimmedName);
+    const duplicateNameEmp = employees.find(
+      emp =>
+        normalizeEmployeeName(emp.name) === normalizedName &&
+        (employeeFormMode === 'create' || emp.id !== editingEmployeeId)
+    );
+    if (duplicateNameEmp) {
+      alert(`員工名單中已存在相同姓名「${duplicateNameEmp.name}」${duplicateNameEmp.active === false ? '（已離職）' : ''}，請勿重複新增；如需修改資料請直接編輯原紀錄。`);
+      return;
+    }
+
+    const cleanPhone = trimmedPhone.replace(/[-\s]/g, '');
+    if (cleanPhone) {
+      const duplicatePhoneEmp = employees.find(
+        emp =>
+          emp.active !== false &&
+          (emp.phone || '').replace(/[-\s]/g, '') === cleanPhone &&
+          (employeeFormMode === 'create' || emp.id !== editingEmployeeId)
+      );
+      if (duplicatePhoneEmp) {
+        const proceed = safeConfirm(
+          `注意：聯絡電話 ${trimmedPhone} 與現有在職夥伴「${duplicatePhoneEmp.name}」相同。\n\n請確認這不是重複建立同一位夥伴，確定仍要儲存嗎？`
+        );
+        if (!proceed) return;
+      }
+    }
+
     const payload = {
-      name: empName.trim(),
-      phone: empPhone.trim(),
+      name: trimmedName,
+      phone: trimmedPhone,
       status: empStatus,
       active: empActive,
       isNewcomer: empIsNewcomer,
@@ -383,16 +476,29 @@ function App() {
       certificates: empCertificates
     };
 
+    isEmployeeSubmittingRef.current = true;
+    setIsEmployeeSubmitting(true);
     try {
       if (employeeFormMode === 'create') {
         await addEmployee(payload);
       } else if (employeeFormMode === 'edit' && editingEmployeeId) {
+        const prevEmp = employees.find(emp => emp.id === editingEmployeeId);
         await updateEmployee(editingEmployeeId, payload);
+        if (prevEmp && prevEmp.name.trim() !== trimmedName) {
+          await renameEmployeeReferences(prevEmp.name, trimmedName, editingEmployeeId);
+          if (normalizeEmployeeName(workerName) === normalizeEmployeeName(prevEmp.name)) {
+            setWorkerName(trimmedName);
+            localStorage.setItem('scheduler_worker_name', trimmedName);
+          }
+        }
       }
       setIsEmployeeModalOpen(false);
     } catch (error) {
       console.error("Failed to save employee:", error);
       alert("儲存員工失敗，請稍後再試。");
+    } finally {
+      isEmployeeSubmittingRef.current = false;
+      setIsEmployeeSubmitting(false);
     }
   };
 
@@ -495,15 +601,27 @@ function App() {
       }
     }
 
+    const duplicateSchedules = findExactDuplicateSchedules(schedules);
+    const orphanedEmployeeNames = findOrphanedEmployeeNames(
+      employees,
+      schedules,
+      availabilities,
+      employeeOrder,
+      markedEmptyCells
+    );
+
     return {
       staleUnconfirmedAvails,
-      schedulesToRepair
+      schedulesToRepair,
+      duplicateSchedules,
+      orphanedEmployeeNames
     };
-  }, [schedules, availabilities]);
+  }, [schedules, availabilities, employees, employeeOrder, markedEmptyCells]);
 
   const handleRepairAffectedRecords = async () => {
-    const { staleUnconfirmedAvails, schedulesToRepair } = affectedRecordsSummary;
-    const totalCount = staleUnconfirmedAvails.length + schedulesToRepair.length;
+    const { staleUnconfirmedAvails, schedulesToRepair, duplicateSchedules } = affectedRecordsSummary;
+    const totalCount =
+      duplicateSchedules.length + staleUnconfirmedAvails.length + schedulesToRepair.length;
     if (totalCount === 0) {
       alert('目前沒有發現需要修復的歷史異常紀錄！');
       return;
@@ -511,27 +629,79 @@ function App() {
 
     const proceed = safeConfirm(
       `偵測到以下歷史異常紀錄：\n` +
+      `• 完全相同的重複排班班次：${duplicateSchedules.length} 筆（將保留一筆並刪除多餘重複）\n` +
       `• 已排班但仍顯示未確認的可用登記：${staleUnconfirmedAvails.length} 筆\n` +
       `• 缺少關聯或備註錯置的已確認排班：${schedulesToRepair.length} 筆\n\n` +
       `確定要立即修復這些紀錄嗎？`
     );
     if (!proceed) return;
 
+    const deletedDupIds = new Set(duplicateSchedules.map(s => s.id));
+    let removedDuplicates = 0;
     let repairedAvails = 0;
     let repairedSchedules = 0;
     try {
+      for (const dup of duplicateSchedules) {
+        await deleteSchedule(dup.id);
+        removedDuplicates++;
+      }
       for (const avail of staleUnconfirmedAvails) {
         await updateAvailability(avail.id, { confirmed: true });
         repairedAvails++;
       }
       for (const item of schedulesToRepair) {
+        if (deletedDupIds.has(item.schedule.id)) continue;
         await updateSchedule(item.schedule.id, item.updates);
         repairedSchedules++;
       }
-      alert(`✅ 修復完成！\n已標記確認登記：${repairedAvails} 筆\n已修復排班關聯/備註：${repairedSchedules} 筆`);
+      alert(
+        `✅ 修復完成！\n` +
+        `已清除重複排班：${removedDuplicates} 筆\n` +
+        `已標記確認登記：${repairedAvails} 筆\n` +
+        `已修復排班關聯/備註：${repairedSchedules} 筆`
+      );
     } catch (error) {
       console.error('Failed to repair affected records:', error);
-      alert(`修復過程中發生錯誤（已修復登記 ${repairedAvails} 筆、排班 ${repairedSchedules} 筆），請重試。`);
+      alert(
+        `修復過程中發生錯誤（已清除重複 ${removedDuplicates} 筆、已修復登記 ${repairedAvails} 筆、排班 ${repairedSchedules} 筆），請重試。`
+      );
+    }
+  };
+
+  const handleMergeOrphanEmployee = async (orphanName: string, targetName: string) => {
+    if (!orphanName.trim() || !targetName.trim()) return;
+    const proceed = safeConfirm(
+      `確定要將舊名稱「${orphanName}」的所有排班、可用登記、打卡紀錄與排序位置合併至「${targetName}」嗎？`
+    );
+    if (!proceed) return;
+
+    try {
+      const targetEmpId = resolveEmployeeIdByName(targetName);
+      const res = await renameEmployeeReferences(orphanName, targetName, targetEmpId);
+      alert(
+        `✅ 合併完成！已將「${orphanName}」合併至「${targetName}」：\n` +
+        `• 更新排班：${res.schedulesUpdated} 筆\n` +
+        `• 更新可用登記：${res.availabilitiesUpdated} 筆\n` +
+        `• 更新打卡紀錄：${res.punchEventsUpdated} 筆` +
+        `${res.orderUpdated ? '\n• 已同步更新員工排序' : ''}` +
+        `${res.markedCellsUpdated ? '\n• 已同步更新標記儲存格' : ''}`
+      );
+    } catch (error) {
+      console.error('Failed to merge orphan employee:', error);
+      alert('合併舊員工名稱失敗，請稍後再試。');
+    }
+  };
+
+  const handleCleanOrphanOrderEntry = async (orphanName: string) => {
+    const key = normalizeEmployeeName(orphanName);
+    const nextOrder = employeeOrder.filter(name => normalizeEmployeeName(name) !== key);
+    try {
+      setEmployeeOrder(nextOrder);
+      await updateEmployeeOrder(nextOrder);
+      alert(`✅ 已自排序清單中移除殘留名稱「${orphanName}」。`);
+    } catch (error) {
+      console.error('Failed to clean orphan order entry:', error);
+      alert('移除失敗，請稍後再試。');
     }
   };
 
@@ -616,9 +786,11 @@ function App() {
     const cleanDb = (matchingEmp.phone || '').replace(/[-\s]/g, '');
 
     if (cleanInput && cleanInput === cleanDb) {
-      setWorkerName(selectedWorkerName);
+      setWorkerName(matchingEmp.name);
+      setWorkerId(matchingEmp.id);
       setIsWorkerVerified(true);
-      localStorage.setItem('scheduler_worker_name', selectedWorkerName);
+      localStorage.setItem('scheduler_worker_name', matchingEmp.name);
+      localStorage.setItem('scheduler_worker_id', matchingEmp.id);
       localStorage.setItem('scheduler_worker_verified', 'true');
       setWorkerVerifyError('');
       setWorkerPhoneInput('');
@@ -629,9 +801,11 @@ function App() {
 
   const handleWorkerLogout = () => {
     setWorkerName('');
+    setWorkerId('');
     setIsWorkerVerified(false);
     setSelectedWorkerName('');
     localStorage.removeItem('scheduler_worker_name');
+    localStorage.removeItem('scheduler_worker_id');
     localStorage.removeItem('scheduler_worker_verified');
   };
 
@@ -698,8 +872,10 @@ function App() {
             .map(s => s.date)
         );
 
+        const targetEmpId = loggedInEmployee?.id || resolveEmployeeIdByName(workerName);
         for (const dateStr of workDays) {
           await addAvailability({
+            ...(targetEmpId ? { employeeId: targetEmpId } : {}),
             employeeName: workerName.trim(),
             date: dateStr,
             workplace: workplaces[0]?.name || '',
@@ -850,7 +1026,9 @@ function App() {
           await deleteAvailability(old.id);
         }
 
+        const targetEmpId = loggedInEmployee?.id || resolveEmployeeIdByName(workerName);
         await addAvailability({
+          ...(targetEmpId ? { employeeId: targetEmpId } : {}),
           employeeName: workerName.trim(),
           date: config.date,
           workplace: config.workplace,
@@ -886,8 +1064,15 @@ function App() {
   };
 
   const handleInstantAssign = async (avail: WorkerAvailability) => {
+    if (assigningAvailIdsRef.current.has(avail.id)) return;
+
     if (avail.startTime === '00:00' && avail.endTime === '00:00') {
       alert('此同仁此日登記為休假，無法直接指派排班！');
+      return;
+    }
+
+    if (avail.confirmed === true || schedules.some(s => s.availabilityId === avail.id)) {
+      alert('此登記時段已完成排班，請勿重複指派。');
       return;
     }
 
@@ -902,6 +1087,27 @@ function App() {
       return;
     }
 
+    const { exactDuplicates, sameDayShifts } = findSameDayScheduleConflicts(
+      schedules,
+      avail.employeeName,
+      avail.date,
+      avail.startTime,
+      avail.endTime
+    );
+    if (exactDuplicates.length > 0) {
+      alert(`「${avail.employeeName}」在 ${avail.date} 已有相同時段（${avail.startTime}-${avail.endTime}）的排班，無法重複指派。`);
+      await updateAvailability(avail.id, { confirmed: true });
+      return;
+    }
+    if (sameDayShifts.length > 0) {
+      const existingStr = sameDayShifts.map(s => `${s.startTime}-${s.endTime}`).join('、');
+      const proceed = safeConfirm(
+        `注意：「${avail.employeeName}」在 ${avail.date} 已有其他排班（${existingStr}）。\n\n確定仍要再新增一筆 ${avail.startTime}-${avail.endTime} 的班次嗎？`
+      );
+      if (!proceed) return;
+    }
+
+    assigningAvailIdsRef.current.add(avail.id);
     try {
       const daySchedules = schedules.filter(s => s.date === avail.date);
       let wouldExceedOrReach = false;
@@ -931,7 +1137,9 @@ function App() {
       }
 
       const derivedColor = getColorFromName(avail.employeeName);
+      const resolvedEmpId = avail.employeeId || emp?.id || resolveEmployeeIdByName(avail.employeeName);
       const payload = {
+        ...(resolvedEmpId ? { employeeId: resolvedEmpId } : {}),
         title: avail.employeeName.trim(),
         employeeName: avail.employeeName.trim(),
         date: avail.date,
@@ -952,13 +1160,42 @@ function App() {
     } catch (error) {
       console.error("Error doing instant assign: ", error);
       alert('自動排程失敗，請重試。');
+    } finally {
+      assigningAvailIdsRef.current.delete(avail.id);
     }
   };
 
   const executeFTAssign = async (avail: WorkerAvailability, shiftName: string, sTime: string, eTime: string) => {
+    if (assigningAvailIdsRef.current.has(avail.id)) return;
     setIsFTAssignModalOpen(false);
     setPendingAssignAvail(null);
 
+    if (avail.confirmed === true || schedules.some(s => s.availabilityId === avail.id)) {
+      alert('此登記時段已完成排班，請勿重複指派。');
+      return;
+    }
+
+    const { exactDuplicates, sameDayShifts } = findSameDayScheduleConflicts(
+      schedules,
+      avail.employeeName,
+      avail.date,
+      sTime,
+      eTime
+    );
+    if (exactDuplicates.length > 0) {
+      alert(`「${avail.employeeName}」在 ${avail.date} 已有相同時段（${sTime}-${eTime}）的排班，無法重複指派。`);
+      await updateAvailability(avail.id, { confirmed: true });
+      return;
+    }
+    if (sameDayShifts.length > 0) {
+      const existingStr = sameDayShifts.map(s => `${s.startTime}-${s.endTime}`).join('、');
+      const proceed = safeConfirm(
+        `注意：「${avail.employeeName}」在 ${avail.date} 已有其他排班（${existingStr}）。\n\n確定仍要再新增一筆 ${sTime}-${eTime} 的班次嗎？`
+      );
+      if (!proceed) return;
+    }
+
+    assigningAvailIdsRef.current.add(avail.id);
     try {
       const daySchedules = schedules.filter(s => s.date === avail.date);
       let wouldExceedOrReach = false;
@@ -988,7 +1225,9 @@ function App() {
       }
 
       const derivedColor = getColorFromName(avail.employeeName);
+      const resolvedEmpId = avail.employeeId || resolveEmployeeIdByName(avail.employeeName);
       const payload = {
+        ...(resolvedEmpId ? { employeeId: resolvedEmpId } : {}),
         title: avail.employeeName.trim(),
         employeeName: avail.employeeName.trim(),
         date: avail.date,
@@ -1010,15 +1249,47 @@ function App() {
     } catch (error) {
       console.error("Error doing full-time assign: ", error);
       alert('自動排程失敗，請重試。');
+    } finally {
+      assigningAvailIdsRef.current.delete(avail.id);
     }
   };
 
   const handleBatchApplyAutoSchedules = async (proposedSchedules: ProposedSchedule[]) => {
+    if (isBatchApplyingRef.current) return;
+    isBatchApplyingRef.current = true;
     try {
+      const seenKeys = new Set(
+        schedules.map(s => `${normalizeEmployeeName(s.employeeName)}|${s.date}`)
+      );
+      const seenAvailIds = new Set(
+        schedules.map(s => s.availabilityId).filter(Boolean) as string[]
+      );
+
+      let createdCount = 0;
+      let skippedCount = 0;
+
       for (const item of proposedSchedules) {
+        const empDateKey = `${normalizeEmployeeName(item.employeeName)}|${item.date}`;
+        const alreadyExists =
+          (item.availabilityId && seenAvailIds.has(item.availabilityId)) ||
+          seenKeys.has(empDateKey);
+
+        if (alreadyExists) {
+          skippedCount++;
+          const targetAvail = availabilities.find(a => a.id === item.availabilityId);
+          if (targetAvail && targetAvail.confirmed !== true) {
+            await updateAvailability(targetAvail.id, { confirmed: true });
+          }
+          continue;
+        }
+
+        const targetAvail = availabilities.find(a => a.id === item.availabilityId);
+        const resolvedEmpId = targetAvail?.employeeId || resolveEmployeeIdByName(item.employeeName);
+
         await addSchedule({
-          title: item.employeeName,
-          employeeName: item.employeeName,
+          ...(resolvedEmpId ? { employeeId: resolvedEmpId } : {}),
+          title: item.employeeName.trim(),
+          employeeName: item.employeeName.trim(),
           date: item.date,
           workplace: item.workplace,
           startTime: item.startTime,
@@ -1034,17 +1305,26 @@ function App() {
           shiftType: item.shiftType
         });
 
-        const targetAvail = availabilities.find(a => a.id === item.availabilityId);
+        seenKeys.add(empDateKey);
+        if (item.availabilityId) seenAvailIds.add(item.availabilityId);
+        createdCount++;
+
         if (targetAvail) {
           await applyAvailabilitySubtraction(targetAvail, item.startTime, item.endTime);
-        } else {
+        } else if (item.availabilityId) {
           await updateAvailability(item.availabilityId, { confirmed: true });
         }
       }
-      alert(`成功為 ${proposedSchedules.length} 筆登記建立排班，並將排定時段確認、剩餘時段精準扣除備用！`);
+      alert(
+        skippedCount > 0
+          ? `成功建立 ${createdCount} 筆排班（已自動略過 ${skippedCount} 筆同日已存在的重複班次）！`
+          : `成功為 ${createdCount} 筆登記建立排班，並將排定時段確認、剩餘時段精準扣除備用！`
+      );
     } catch (error) {
       console.error("Error executing batch auto schedule: ", error);
       alert('批次建立自動排班失敗，請重試。');
+    } finally {
+      isBatchApplyingRef.current = false;
     }
   };
 
@@ -1199,6 +1479,8 @@ function App() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isShiftSubmittingRef.current) return;
+
     if (!employeeName.trim() || !startTime || !endTime || !workplace) {
       alert('請填寫所有必要欄位。');
       return;
@@ -1210,6 +1492,59 @@ function App() {
     }
 
     const targetName = employeeName.trim();
+
+    // Prevent exact duplicate shifts and warn on same-day overlaps
+    if (modalMode === 'create') {
+      const uniqueDates = Array.from(new Set(selectedDates));
+      const exactDupDates: string[] = [];
+      const overlapDetails: string[] = [];
+
+      for (const d of uniqueDates) {
+        const { exactDuplicates, overlappingShifts, sameDayShifts } = findSameDayScheduleConflicts(
+          schedules,
+          targetName,
+          d,
+          startTime,
+          endTime
+        );
+        if (exactDuplicates.length > 0) {
+          exactDupDates.push(d);
+        } else if (overlappingShifts.length > 0) {
+          overlapDetails.push(`${d}（已有 ${overlappingShifts.map(s => `${s.startTime}-${s.endTime}`).join('、')}）`);
+        } else if (sameDayShifts.length > 0) {
+          overlapDetails.push(`${d}（已有 ${sameDayShifts.map(s => `${s.startTime}-${s.endTime}`).join('、')}）`);
+        }
+      }
+
+      if (exactDupDates.length > 0) {
+        alert(
+          `⚠️ 無法重複排班：「${targetName}」在 ${exactDupDates.join('、')} 已經有完全相同的班次（${startTime}-${endTime}）。\n\n如需修改請直接點擊原班次編輯。`
+        );
+        return;
+      }
+
+      if (overlapDetails.length > 0) {
+        const proceed = safeConfirm(
+          `⚠️ 注意：「${targetName}」在以下日期已有排班：\n${overlapDetails.join('\n')}\n\n確定仍要新增 ${startTime}-${endTime} 的班次嗎？`
+        );
+        if (!proceed) return;
+      }
+    } else if (modalMode === 'edit' && editingId && singleDate) {
+      const { exactDuplicates } = findSameDayScheduleConflicts(
+        schedules,
+        targetName,
+        singleDate,
+        startTime,
+        endTime,
+        editingId
+      );
+      if (exactDuplicates.length > 0) {
+        alert(
+          `⚠️ 無法儲存：「${targetName}」在 ${singleDate} 已經有另一筆完全相同的班次（${startTime}-${endTime}）。`
+        );
+        return;
+      }
+    }
 
     if (modalMode === 'create') {
       const existingScheduleDates = schedules
@@ -1238,19 +1573,24 @@ function App() {
       if (!proceed) return;
     }
 
+    isShiftSubmittingRef.current = true;
+    setIsShiftSubmitting(true);
     try {
       const derivedColor = getColorFromName(employeeName);
+      const resolvedEmpId = resolveEmployeeIdByName(targetName);
 
       if (modalMode === 'create') {
-        for (const dateStr of selectedDates) {
+        const uniqueDates = Array.from(new Set(selectedDates));
+        for (const dateStr of uniqueDates) {
           const matchingAvail = availabilities.find(
             a => a.employeeName.trim().toLowerCase() === targetName.toLowerCase() &&
               a.date === dateStr &&
               !(a.startTime === '00:00' && a.endTime === '00:00')
           );
           const payload = {
-            title: employeeName.trim(),
-            employeeName: employeeName.trim(),
+            ...(resolvedEmpId || matchingAvail?.employeeId ? { employeeId: resolvedEmpId || matchingAvail?.employeeId } : {}),
+            title: targetName,
+            employeeName: targetName,
             date: dateStr,
             workplace,
             startTime,
@@ -1274,10 +1614,12 @@ function App() {
         const isTimeChanged = existingSchedule
           ? (existingSchedule.startTime !== startTime || existingSchedule.endTime !== endTime)
           : false;
+        const editEmpId = resolvedEmpId || existingSchedule?.employeeId;
 
         const payload = {
-          title: employeeName.trim(),
-          employeeName: employeeName.trim(),
+          ...(editEmpId ? { employeeId: editEmpId } : {}),
+          title: targetName,
+          employeeName: targetName,
           date: singleDate,
           workplace,
           startTime,
@@ -1298,6 +1640,9 @@ function App() {
     } catch (error) {
       console.error("Error saving schedule: ", error);
       alert('儲存排程失敗，請稍後再試。');
+    } finally {
+      isShiftSubmittingRef.current = false;
+      setIsShiftSubmitting(false);
     }
   };
 
@@ -1389,7 +1734,9 @@ function App() {
           if (avail) {
             await deleteAvailability(avail.id);
           }
+          const targetEmpId = loggedInEmployee?.id || resolveEmployeeIdByName(workerName);
           await addAvailability({
+            ...(targetEmpId ? { employeeId: targetEmpId } : {}),
             employeeName: workerName.trim(),
             date: dateStr,
             workplace: workplaces[0]?.name || '',
@@ -2200,7 +2547,12 @@ function App() {
                   onOpenClearModal={() => setIsClearScheduleModalOpen(true)}
                   unconfirmedAvailsCount={affectedRecordsSummary.staleUnconfirmedAvails.length}
                   unlinkedSchedulesCount={affectedRecordsSummary.schedulesToRepair.length}
+                  duplicateSchedulesCount={affectedRecordsSummary.duplicateSchedules.length}
+                  orphanedEmployeeNames={affectedRecordsSummary.orphanedEmployeeNames}
+                  activeEmployees={employees.filter(e => e.active !== false)}
                   onRepairAffectedRecords={handleRepairAffectedRecords}
+                  onMergeOrphanEmployee={handleMergeOrphanEmployee}
+                  onCleanOrphanOrderEntry={handleCleanOrphanOrderEntry}
                 />
               ) : (
                 <>
@@ -2494,6 +2846,7 @@ function App() {
         handleClearAllSelected={handleClearAllSelected}
         setFormOriginalStartTime={setFormOriginalStartTime}
         setFormOriginalEndTime={setFormOriginalEndTime}
+        isSubmitting={isShiftSubmitting}
       />
 
       <EmployeeModal
@@ -2526,6 +2879,7 @@ function App() {
         handleDropToAvailable={handleDropToAvailable}
         handleDropToTraining={handleDropToTraining}
         handleDropToTrained={handleDropToTrained}
+        isSubmitting={isEmployeeSubmitting}
       />
 
       <ContextMenu

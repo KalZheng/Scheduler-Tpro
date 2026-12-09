@@ -1,6 +1,7 @@
 import React from 'react';
 import type { WorkSchedule, WorkerAvailability, Employee } from '../../services/scheduler';
 import { DAYS_OF_WEEK, COLOR_THEMES } from '../../utils/constants';
+import workplaces from '../../config/workplaces.json';
 import { formatDateString, formatMMDD, getCleanNote, getColorFromName, isShiftActiveAtHour } from '../../utils/dateUtils';
 
 interface ManagerSelectedDateDetailProps {
@@ -141,10 +142,17 @@ export const ManagerSelectedDateDetail: React.FC<ManagerSelectedDateDetailProps>
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
             {availableWorkers.map(avail => {
               const theme = COLOR_THEMES[getColorFromName(avail.employeeName)] || COLOR_THEMES.indigo;
+              const isAlreadyScheduled =
+                avail.confirmed === true ||
+                selectedDateShifts.some(
+                  s =>
+                    s.availabilityId === avail.id ||
+                    s.employeeName.trim().toLowerCase() === avail.employeeName.trim().toLowerCase()
+                );
               return (
                 <div
                   key={avail.id}
-                  className={`glass-card p-3.5 rounded-xl border flex flex-col justify-between gap-3 ${theme.bg} ${theme.border}`}
+                  className={`glass-card p-3.5 rounded-xl border flex flex-col justify-between gap-3 ${theme.bg} ${theme.border} ${isAlreadyScheduled ? 'opacity-80' : ''}`}
                 >
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between">
@@ -156,8 +164,13 @@ export const ManagerSelectedDateDetail: React.FC<ManagerSelectedDateDetailProps>
                         📍 {avail.workplace}
                       </span>
                     </div>
-                    <h4 className="font-extrabold text-[#3E2723] text-sm">
-                      👤 {avail.employeeName}
+                    <h4 className="font-extrabold text-[#3E2723] text-sm flex items-center justify-between gap-2">
+                      <span>👤 {avail.employeeName}</span>
+                      {isAlreadyScheduled && (
+                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-blue-100 text-blue-800 border border-blue-200 font-bold">
+                          ✓ 已排班
+                        </span>
+                      )}
                     </h4>
                     {avail.notes && (
                       <p className="text-[10px] text-[#5D4037] bg-white/60 p-1.5 rounded border border-[#DAC0A3]/40 border-dashed truncate">
@@ -166,40 +179,46 @@ export const ManagerSelectedDateDetail: React.FC<ManagerSelectedDateDetailProps>
                     )}
                   </div>
 
-                  <div className="flex gap-2 mt-1">
-                    <button
-                      onClick={() => handleInstantAssign(avail)}
-                      className="flex-1 py-2 bg-[#2E7D32] hover:bg-[#1B5E20] text-white font-bold rounded-lg text-xs transition-all flex items-center justify-center gap-1 cursor-pointer shadow-sm hover:shadow-[#2E7D32]/10"
-                    >
-                      <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
-                      </svg>
-                      直接排班
-                    </button>
-                    <button
-                      onClick={() => {
-                        setModalMode('create');
-                        setEditingId(null);
-                        setEmployeeName(avail.employeeName);
-                        setWorkplace(avail.workplace);
-                        setStartTime(avail.startTime);
-                        setEndTime(avail.endTime);
-                        setNotes('');
-                        setWorkerNotes?.(avail.notes || '');
-                        setSelectedDates([selectedDateStr]);
-                        setFormOriginalStartTime(avail.startTime);
-                        setFormOriginalEndTime(avail.endTime);
-                        setIsModalOpen(true);
-                      }}
-                      className="px-3 py-2 bg-white hover:bg-[#FAF7F2] border border-[#DAC0A3]/60 hover:border-[#8D6E63] text-[#5D4037] font-bold rounded-lg text-xs transition-all flex items-center justify-center gap-1 cursor-pointer"
-                      title="調整排班細節"
-                    >
-                      <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4" />
-                      </svg>
-                      調整
-                    </button>
-                  </div>
+                  {isAlreadyScheduled ? (
+                    <div className="text-[11px] text-center font-bold text-blue-800 bg-blue-50/90 border border-blue-200 rounded-lg py-1.5 mt-1">
+                      已完成此日排班（如需調整請點擊下方已排班卡片）
+                    </div>
+                  ) : (
+                    <div className="flex gap-2 mt-1">
+                      <button
+                        onClick={() => handleInstantAssign(avail)}
+                        className="flex-1 py-2 bg-[#2E7D32] hover:bg-[#1B5E20] text-white font-bold rounded-lg text-xs transition-all flex items-center justify-center gap-1 cursor-pointer shadow-sm hover:shadow-[#2E7D32]/10"
+                      >
+                        <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
+                        </svg>
+                        直接排班
+                      </button>
+                      <button
+                        onClick={() => {
+                          setModalMode('create');
+                          setEditingId(null);
+                          setEmployeeName(avail.employeeName);
+                          setWorkplace(avail.workplace);
+                          setStartTime(avail.startTime);
+                          setEndTime(avail.endTime);
+                          setNotes('');
+                          setWorkerNotes?.(avail.notes || '');
+                          setSelectedDates([selectedDateStr]);
+                          setFormOriginalStartTime(avail.startTime);
+                          setFormOriginalEndTime(avail.endTime);
+                          setIsModalOpen(true);
+                        }}
+                        className="px-3 py-2 bg-white hover:bg-[#FAF7F2] border border-[#DAC0A3]/60 hover:border-[#8D6E63] text-[#5D4037] font-bold rounded-lg text-xs transition-all flex items-center justify-center gap-1 cursor-pointer"
+                        title="調整排班細節"
+                      >
+                        <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4" />
+                        </svg>
+                        調整
+                      </button>
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -246,7 +265,7 @@ export const ManagerSelectedDateDetail: React.FC<ManagerSelectedDateDetailProps>
               setModalMode('create');
               setEditingId(null);
               setEmployeeName('');
-              setWorkplace('咖啡吧檯');
+              setWorkplace(workplaces[0]?.name || '');
               setStartTime('09:00');
               setEndTime('17:00');
               setNotes('');

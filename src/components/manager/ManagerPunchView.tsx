@@ -14,6 +14,7 @@ import {
 } from '../../services/scheduler';
 import { calculateEffectiveWorkHours, safeConfirm } from '../../utils/dateUtils';
 import workplaces from '../../config/workplaces.json';
+import { resolveEmployeeDisplayName } from '../../utils/scheduleIntegrity';
 
 interface ManagerPunchViewProps {
   currentMonthStart: Date;
@@ -69,11 +70,28 @@ export const ManagerPunchView: React.FC<ManagerPunchViewProps> = ({
   employees,
   schedules
 }) => {
-  const [events, setEvents] = useState<PunchEvent[]>([]);
+  const [rawEvents, setEvents] = useState<PunchEvent[]>([]);
   const [gpsConfigs, setGpsConfigs] = useState<Record<string, WorkplaceGpsConfig>>(
     DEFAULT_WORKPLACE_GPS_CONFIGS
   );
-  const [selectedStore, setSelectedStore] = useState<string>('ALL');
+
+  const employeesById = useMemo(
+    () => new Map(employees.map(emp => [emp.id, emp])),
+    [employees]
+  );
+
+  const events = useMemo(
+    () =>
+      rawEvents.map(ev => {
+        if (!ev.employeeId) return ev;
+        const resolvedName = resolveEmployeeDisplayName(ev, employeesById);
+        if (resolvedName && resolvedName !== ev.employeeName) {
+          return { ...ev, employeeName: resolvedName };
+        }
+        return ev;
+      }),
+    [rawEvents, employeesById]
+  );
   const [selectedEmployee, setSelectedEmployee] = useState<string>('ALL');
   const [onlyCurrentMonth, setOnlyCurrentMonth] = useState<boolean>(true);
 
@@ -122,15 +140,6 @@ export const ManagerPunchView: React.FC<ManagerPunchViewProps> = ({
     const m = (currentMonthStart.getMonth() + 1).toString().padStart(2, '0');
     return `${y}-${m}`;
   }, [currentMonthStart]);
-
-  const storeOptions = useMemo(() => {
-    const set = new Set<string>(workplaces.map(w => w.name));
-    Object.keys(gpsConfigs).forEach(k => set.add(k));
-    events.forEach(e => {
-      if (e.workplace) set.add(e.workplace);
-    });
-    return Array.from(set);
-  }, [events, gpsConfigs]);
 
   const employeeOptions = useMemo(() => {
     const set = new Set<string>(employees.filter(e => e.active !== false).map(e => e.name.trim()));
@@ -190,11 +199,10 @@ export const ManagerPunchView: React.FC<ManagerPunchViewProps> = ({
     return out.sort((a, b) => b.endTimestamp.localeCompare(a.endTimestamp));
   }, [events]);
 
-  // Apply month / employee / store filters
+  // Apply month / employee filters
   const filteredSessions = useMemo(() => {
     return allCompletedSessions.filter(s => {
       if (onlyCurrentMonth && !s.date.startsWith(currentMonthPrefix)) return false;
-      if (selectedStore !== 'ALL' && s.workplace !== selectedStore) return false;
       if (
         selectedEmployee !== 'ALL' &&
         s.employeeName.trim().toLowerCase() !== selectedEmployee.trim().toLowerCase()
@@ -203,24 +211,9 @@ export const ManagerPunchView: React.FC<ManagerPunchViewProps> = ({
       }
       return true;
     });
-  }, [allCompletedSessions, onlyCurrentMonth, currentMonthPrefix, selectedStore, selectedEmployee]);
-
-  const totalAllStoresHours = useMemo(() => {
-    return allCompletedSessions
-      .filter(s => {
-        if (onlyCurrentMonth && !s.date.startsWith(currentMonthPrefix)) return false;
-        if (
-          selectedEmployee !== 'ALL' &&
-          s.employeeName.trim().toLowerCase() !== selectedEmployee.trim().toLowerCase()
-        ) {
-          return false;
-        }
-        return true;
-      })
-      .reduce((acc, s) => acc + s.hours, 0);
   }, [allCompletedSessions, onlyCurrentMonth, currentMonthPrefix, selectedEmployee]);
 
-  const filteredStoreHours = useMemo(() => {
+  const totalHours = useMemo(() => {
     return filteredSessions.reduce((acc, s) => acc + s.hours, 0);
   }, [filteredSessions]);
 
@@ -316,7 +309,6 @@ export const ManagerPunchView: React.FC<ManagerPunchViewProps> = ({
 
     schedules.forEach(sched => {
       if (onlyCurrentMonth && !sched.date.startsWith(currentMonthPrefix)) return;
-      if (selectedStore !== 'ALL' && sched.workplace !== selectedStore) return;
       if (
         selectedEmployee !== 'ALL' &&
         sched.employeeName.trim().toLowerCase() !== selectedEmployee.trim().toLowerCase()
@@ -333,13 +325,12 @@ export const ManagerPunchView: React.FC<ManagerPunchViewProps> = ({
     });
 
     return Object.values(map).sort((a, b) => b.actualHours - a.actualHours);
-  }, [filteredSessions, employees, schedules, onlyCurrentMonth, currentMonthPrefix, selectedStore, selectedEmployee]);
+  }, [filteredSessions, employees, schedules, onlyCurrentMonth, currentMonthPrefix, selectedEmployee]);
 
   const filteredEvents = useMemo(() => {
     return events
       .filter(e => {
         if (onlyCurrentMonth && !e.date.startsWith(currentMonthPrefix)) return false;
-        if (selectedStore !== 'ALL' && e.workplace !== selectedStore) return false;
         if (
           selectedEmployee !== 'ALL' &&
           e.employeeName.trim().toLowerCase() !== selectedEmployee.trim().toLowerCase()
@@ -350,7 +341,7 @@ export const ManagerPunchView: React.FC<ManagerPunchViewProps> = ({
       })
       .slice()
       .reverse();
-  }, [events, onlyCurrentMonth, currentMonthPrefix, selectedStore, selectedEmployee]);
+  }, [events, onlyCurrentMonth, currentMonthPrefix, selectedEmployee]);
 
   const handleUseCurrentGpsForStore = () => {
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
@@ -567,21 +558,6 @@ export const ManagerPunchView: React.FC<ManagerPunchViewProps> = ({
               {onlyCurrentMonth ? `📅 僅顯示 ${currentMonthPrefix} 月份` : '📅 顯示全部月份'}
             </button>
 
-            {storeOptions.length > 1 && (
-              <select
-                value={selectedStore}
-                onChange={(e) => setSelectedStore(e.target.value)}
-                className="bg-white border border-[#DAC0A3]/70 rounded-xl px-3 py-2 text-xs font-bold text-[#3E2723] focus:outline-none focus:border-[#795548]"
-              >
-                <option value="ALL">全部門市</option>
-                {storeOptions.map(st => (
-                  <option key={st} value={st}>
-                    {st}
-                  </option>
-                ))}
-              </select>
-            )}
-
             <select
               value={selectedEmployee}
               onChange={(e) => setSelectedEmployee(e.target.value)}
@@ -607,7 +583,7 @@ export const ManagerPunchView: React.FC<ManagerPunchViewProps> = ({
         </div>
 
         {/* Stat Summary Cards */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div className="bg-[#f0f6f2] border border-[#d8e2dc] p-4 rounded-xl">
             <span className="text-xs font-bold text-[#526b5b]">已完成班次</span>
             <b className="text-2xl font-black text-[#24352f] block mt-1 font-mono">
@@ -617,23 +593,11 @@ export const ManagerPunchView: React.FC<ManagerPunchViewProps> = ({
           </div>
 
           <div className="bg-[#f0f6f2] border border-[#d8e2dc] p-4 rounded-xl">
-            <span className="text-xs font-bold text-[#526b5b]">合計工時 (全部門市)</span>
+            <span className="text-xs font-bold text-[#526b5b]">合計實質工時</span>
             <b className="text-2xl font-black text-[#246b4c] block mt-1 font-mono">
-              {totalAllStoresHours.toFixed(2)} <span className="text-sm font-bold">hrs</span>
+              {totalHours.toFixed(2)} <span className="text-sm font-bold">hrs</span>
             </b>
             <span className="text-[11px] text-[#718077]">已自動扣除休息時間</span>
-          </div>
-
-          <div className="bg-[#f0f6f2] border border-[#d8e2dc] p-4 rounded-xl">
-            <span className="text-xs font-bold text-[#526b5b]">
-              {selectedStore === 'ALL' ? '目前篩選門市工時' : `${selectedStore} 工時`}
-            </span>
-            <b className="text-2xl font-black text-[#3E2723] block mt-1 font-mono">
-              {filteredStoreHours.toFixed(2)} <span className="text-sm font-bold">hrs</span>
-            </b>
-            <span className="text-[11px] text-[#718077]">
-              {selectedStore === 'ALL' ? '所有門市總計' : '單一門市小計'}
-            </span>
           </div>
 
           <div className="bg-[#FAF7F2] border border-[#DAC0A3]/60 p-4 rounded-xl">

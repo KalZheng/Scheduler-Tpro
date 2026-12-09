@@ -14,6 +14,7 @@ import {
   type WorkplaceGpsConfig
 } from '../../services/scheduler';
 import workplaces from '../../config/workplaces.json';
+import { matchesEmployee } from '../../utils/scheduleIntegrity';
 
 interface WorkerPunchViewProps {
   workerName: string;
@@ -87,34 +88,17 @@ export const WorkerPunchView: React.FC<WorkerPunchViewProps> = ({
 
   // Today's scheduled shifts for this worker
   const todayShifts = useMemo(() => {
-    const cleanName = workerName.trim().toLowerCase();
     return schedules.filter(
-      s => s.date === todayDateStr && s.employeeName.trim().toLowerCase() === cleanName
+      s => s.date === todayDateStr && matchesEmployee(s, { id: loggedInEmployee?.id, name: workerName })
     );
-  }, [schedules, todayDateStr, workerName]);
+  }, [schedules, todayDateStr, workerName, loggedInEmployee?.id]);
 
-  const storeOptions = useMemo(() => {
-    const set = new Set<string>(workplaces.map(w => w.name));
-    Object.keys(gpsConfigs).forEach(k => set.add(k));
-    const list = Array.from(set);
-    return list.length > 0 ? list : ['埔里酒廠門市'];
-  }, [gpsConfigs]);
+  const selectedStore = workplaces[0]?.name || '埔里酒廠門市';
 
-  const [selectedStore, setSelectedStore] = useState<string>(() => {
-    return workplaces[0]?.name || '埔里酒廠門市';
-  });
-
-  // Sync default store if today's scheduled shift specifies a workplace
-  useEffect(() => {
-    if (todayShifts.length > 0 && todayShifts[0].workplace) {
-      setSelectedStore(todayShifts[0].workplace);
-    }
-  }, [todayShifts]);
-
-  // Reset GPS verification when switching store or worker
+  // Reset GPS verification when switching worker
   useEffect(() => {
     setGpsResult(null);
-  }, [selectedStore, workerName]);
+  }, [workerName]);
 
   // Live 1-second clock tick
   useEffect(() => {
@@ -269,11 +253,10 @@ export const WorkerPunchView: React.FC<WorkerPunchViewProps> = ({
 
   // Filter events belonging to this logged-in worker
   const workerEvents = useMemo(() => {
-    const cleanName = workerName.trim().toLowerCase();
     return allEvents.filter(
-      e => e.employeeName.trim().toLowerCase() === cleanName
+      e => matchesEmployee(e, { id: loggedInEmployee?.id, name: workerName })
     );
-  }, [allEvents, workerName]);
+  }, [allEvents, workerName, loggedInEmployee?.id]);
 
   // Evaluate current attendance state machine (active, breakOn) across the worker's events
   const punchState = useMemo(() => {
@@ -406,6 +389,7 @@ export const WorkerPunchView: React.FC<WorkerPunchViewProps> = ({
       }
 
       await addPunchEvent({
+        employeeId: loggedInEmployee?.id ?? null,
         employeeName: workerName.trim(),
         workplace: selectedStore,
         action,
@@ -439,37 +423,14 @@ export const WorkerPunchView: React.FC<WorkerPunchViewProps> = ({
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
       {/* Left Panel: Live Clock, GPS + Device Verification & 4 Punch Action Buttons */}
       <article className="glass-panel p-6 rounded-2xl border border-[#DAC0A3]/50 shadow-sm space-y-5">
-        {/* Top Row: Store & Employee Info */}
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex flex-col gap-1.5 flex-1 min-w-[160px]">
-            <label className="text-xs font-semibold text-[#6D4C41]">所屬門市 / 地點</label>
-            {storeOptions.length > 1 ? (
-              <select
-                value={selectedStore}
-                onChange={(e) => setSelectedStore(e.target.value)}
-                className="bg-white border border-[#DAC0A3]/70 rounded-xl px-3 py-2 text-sm font-bold text-[#3E2723] focus:outline-none focus:border-[#6D4C41] transition-colors"
-              >
-                {storeOptions.map(store => (
-                  <option key={store} value={store}>
-                    {store}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <div className="bg-[#FAF7F2] border border-[#DAC0A3]/60 rounded-xl px-3.5 py-2 text-sm font-extrabold text-[#3E2723]">
-                📍 {selectedStore}
-              </div>
-            )}
-          </div>
-
-          <div className="flex flex-col gap-1.5 flex-1 min-w-[160px]">
-            <label className="text-xs font-semibold text-[#6D4C41]">打卡員工</label>
-            <div className="bg-[#FAF7F2] border border-[#DAC0A3]/60 rounded-xl px-3.5 py-2 text-sm font-extrabold text-[#3E2723] flex items-center justify-between">
-              <span>{workerName}</span>
-              <span className="text-[11px] px-2 py-0.5 rounded-full bg-[#6D4C41]/15 text-[#5D4037] font-bold">
-                {empBadgeText}
-              </span>
-            </div>
+        {/* Top Row: Employee Info */}
+        <div className="flex flex-col gap-1.5">
+          <label className="text-xs font-semibold text-[#6D4C41]">打卡員工</label>
+          <div className="bg-[#FAF7F2] border border-[#DAC0A3]/60 rounded-xl px-3.5 py-2 text-sm font-extrabold text-[#3E2723] flex items-center justify-between">
+            <span>{workerName}</span>
+            <span className="text-[11px] px-2 py-0.5 rounded-full bg-[#6D4C41]/15 text-[#5D4037] font-bold">
+              {empBadgeText}
+            </span>
           </div>
         </div>
 

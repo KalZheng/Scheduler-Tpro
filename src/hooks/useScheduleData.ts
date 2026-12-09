@@ -29,12 +29,46 @@ import type {
   PtAvailMode,
   StaffingDemandConfig
 } from '../services/scheduler';
+import { resolveEmployeeDisplayName } from '../utils/scheduleIntegrity';
 
 export function useScheduleData() {
-  const [schedules, setSchedules] = useState<WorkSchedule[]>([]);
-  const [availabilities, setAvailabilities] = useState<WorkerAvailability[]>([]);
+  const [rawSchedules, setSchedules] = useState<WorkSchedule[]>([]);
+  const [rawAvailabilities, setAvailabilities] = useState<WorkerAvailability[]>([]);
   const [staffingTargets, setStaffingTargets] = useState<StaffingTarget[]>([]);
   const [employees, setEmployees] = useState<Employee[]>([]);
+
+  const employeesById = useMemo(
+    () => new Map(employees.map(emp => [emp.id, emp])),
+    [employees]
+  );
+
+  // Transparently resolve live canonical names for records that have `employeeId`,
+  // while keeping legacy name-only records working unchanged.
+  const schedules = useMemo(
+    () =>
+      rawSchedules.map(s => {
+        if (!s.employeeId) return s;
+        const resolvedName = resolveEmployeeDisplayName(s, employeesById);
+        if (resolvedName && resolvedName !== s.employeeName) {
+          return { ...s, employeeName: resolvedName, title: resolvedName };
+        }
+        return s;
+      }),
+    [rawSchedules, employeesById]
+  );
+
+  const availabilities = useMemo(
+    () =>
+      rawAvailabilities.map(a => {
+        if (!a.employeeId) return a;
+        const resolvedName = resolveEmployeeDisplayName(a, employeesById);
+        if (resolvedName && resolvedName !== a.employeeName) {
+          return { ...a, employeeName: resolvedName };
+        }
+        return a;
+      }),
+    [rawAvailabilities, employeesById]
+  );
 
   const [deadlineDay, setDeadlineDay] = useState<number>(20);
   const [startDay, setStartDay] = useState<number>(15);
