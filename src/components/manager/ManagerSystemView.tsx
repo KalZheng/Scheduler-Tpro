@@ -1,5 +1,6 @@
-import React from 'react';
-import type { ShiftPreset, RevenueStaffRules, StaffingDemandConfig, PtAvailMode } from '../../services/scheduler';
+import React, { useState } from 'react';
+import type { ShiftPreset, RevenueStaffRules, StaffingDemandConfig, PtAvailMode, Employee } from '../../services/scheduler';
+import type { OrphanedEmployeeRecord } from '../../utils/scheduleIntegrity';
 import { ALL_TIME_CHOICES, DAYS_OF_WEEK } from '../../utils/constants';
 import { safeConfirm } from '../../utils/dateUtils';
 import {
@@ -43,7 +44,12 @@ interface ManagerSystemViewProps {
   onOpenClearModal?: () => void;
   unconfirmedAvailsCount?: number;
   unlinkedSchedulesCount?: number;
+  duplicateSchedulesCount?: number;
+  orphanedEmployeeNames?: OrphanedEmployeeRecord[];
+  activeEmployees?: Employee[];
   onRepairAffectedRecords?: () => Promise<void>;
+  onMergeOrphanEmployee?: (orphanName: string, targetName: string) => Promise<void>;
+  onCleanOrphanOrderEntry?: (orphanName: string) => Promise<void>;
 }
 
 const addMinutesToTime = (time: string, mins: number): string => {
@@ -83,8 +89,15 @@ export const ManagerSystemView: React.FC<ManagerSystemViewProps> = ({
   onOpenClearModal,
   unconfirmedAvailsCount = 0,
   unlinkedSchedulesCount = 0,
-  onRepairAffectedRecords
+  duplicateSchedulesCount = 0,
+  orphanedEmployeeNames = [],
+  activeEmployees = [],
+  onRepairAffectedRecords,
+  onMergeOrphanEmployee,
+  onCleanOrphanOrderEntry
 }) => {
+  const [orphanTargets, setOrphanTargets] = useState<Record<string, string>>({});
+  const [mergingOrphan, setMergingOrphan] = useState<string | null>(null);
 
   const handleSaveSystemSettings = async () => {
     try {
@@ -656,9 +669,12 @@ export const ManagerSystemView: React.FC<ManagerSystemViewProps> = ({
                 歷史排班與登記資料修復
               </h4>
               <p className="text-xs text-[#6D4C41] leading-relaxed">
-                手動修復先前因重複登記或手動排班導致的資料不一致（將已有確認班次的可用登記補標為已確認，並補齊排班關聯與同仁備註）。
+                手動修復資料不一致（移除完全相同的重複班次、將已有確認班次的可用登記補標為已確認，並補齊排班關聯與同仁備註）。
               </p>
               <div className="flex flex-wrap gap-2 text-[11px] font-bold">
+                <span className={`px-2.5 py-1 rounded-lg border ${duplicateSchedulesCount > 0 ? 'bg-rose-50 border-rose-200 text-rose-800' : 'bg-emerald-50 border-emerald-200 text-emerald-800'}`}>
+                  重複排班班次：{duplicateSchedulesCount} 筆
+                </span>
                 <span className={`px-2.5 py-1 rounded-lg border ${unconfirmedAvailsCount > 0 ? 'bg-amber-50 border-amber-200 text-amber-800' : 'bg-emerald-50 border-emerald-200 text-emerald-800'}`}>
                   未確認重複登記：{unconfirmedAvailsCount} 筆
                 </span>
@@ -669,18 +685,115 @@ export const ManagerSystemView: React.FC<ManagerSystemViewProps> = ({
               <button
                 type="button"
                 onClick={onRepairAffectedRecords}
-                disabled={unconfirmedAvailsCount === 0 && unlinkedSchedulesCount === 0}
+                disabled={duplicateSchedulesCount === 0 && unconfirmedAvailsCount === 0 && unlinkedSchedulesCount === 0}
                 className={`w-full py-2.5 font-extrabold rounded-xl text-xs transition-all flex items-center justify-center gap-2 border ${
-                  unconfirmedAvailsCount > 0 || unlinkedSchedulesCount > 0
+                  duplicateSchedulesCount > 0 || unconfirmedAvailsCount > 0 || unlinkedSchedulesCount > 0
                     ? 'bg-amber-600 hover:bg-amber-700 text-white shadow-md border-amber-700/30 cursor-pointer hover:-translate-y-0.5 active:translate-y-0'
                     : 'bg-[#FAF7F2] text-[#8D6E63]/60 border-[#DAC0A3]/40 cursor-not-allowed'
                 }`}
               >
                 <span className="text-sm">🔧</span>
-                {unconfirmedAvailsCount > 0 || unlinkedSchedulesCount > 0
-                  ? `手動修復歷史異常紀錄（共 ${unconfirmedAvailsCount + unlinkedSchedulesCount} 筆）`
+                {duplicateSchedulesCount > 0 || unconfirmedAvailsCount > 0 || unlinkedSchedulesCount > 0
+                  ? `手動修復歷史異常紀錄（共 ${duplicateSchedulesCount + unconfirmedAvailsCount + unlinkedSchedulesCount} 筆）`
                   : '目前無須修復（所有紀錄皆正常）'}
               </button>
+
+              {/* Orphaned / Renamed Employee Names Merger */}
+              {orphanedEmployeeNames.length > 0 && onMergeOrphanEmployee && (
+                <div className="mt-3 p-3.5 rounded-xl bg-amber-50/70 border border-amber-300/80 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-extrabold text-amber-900 flex items-center gap-1.5">
+                      <span>👤</span>
+                      偵測到 {orphanedEmployeeNames.length} 個舊姓名／孤兒員工名稱
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-amber-800 leading-relaxed">
+                    以下姓名出現在排班表、可用登記或排序清單中，但已不在員工名單內（常見於修改員工姓名後殘留）。請選擇對應的現行夥伴進行合併：
+                  </p>
+                  <div className="space-y-2">
+                    {orphanedEmployeeNames.map((orphan) => {
+                      const selectedTarget =
+                        orphanTargets[orphan.orphanName] ?? orphan.suggestedTargetName ?? '';
+                      const isMerging = mergingOrphan === orphan.orphanName;
+                      const onlyInOrder =
+                        orphan.scheduleCount === 0 &&
+                        orphan.availabilityCount === 0 &&
+                        orphan.markedEmptyCellCount === 0 &&
+                        orphan.inEmployeeOrder;
+
+                      return (
+                        <div
+                          key={orphan.orphanName}
+                          className="p-2.5 rounded-lg bg-white border border-amber-200 flex flex-col gap-2"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
+                            <span className="font-extrabold text-[#3E2723]">
+                              舊名稱：{orphan.orphanName}
+                            </span>
+                            <span className="text-[10px] font-semibold text-[#6D4C41]">
+                              排班 {orphan.scheduleCount} 筆 · 登記 {orphan.availabilityCount} 筆
+                              {orphan.inEmployeeOrder ? ' · 含排序殘留' : ''}
+                            </span>
+                          </div>
+                          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                            <select
+                              value={selectedTarget}
+                              onChange={(e) =>
+                                setOrphanTargets((prev) => ({
+                                  ...prev,
+                                  [orphan.orphanName]: e.target.value
+                                }))
+                              }
+                              className="flex-1 glass-input px-2.5 py-1.5 rounded-lg text-xs cursor-pointer"
+                            >
+                              <option value="">選擇要合併至哪位現行夥伴...</option>
+                              {activeEmployees.map((emp) => (
+                                <option key={emp.id} value={emp.name}>
+                                  {emp.name}
+                                  {orphan.suggestedTargetName === emp.name ? '（系統建議）' : ''}
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              disabled={!selectedTarget || isMerging}
+                              onClick={async () => {
+                                if (!selectedTarget) return;
+                                setMergingOrphan(orphan.orphanName);
+                                try {
+                                  await onMergeOrphanEmployee(orphan.orphanName, selectedTarget);
+                                } finally {
+                                  setMergingOrphan(null);
+                                }
+                              }}
+                              className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold transition-colors cursor-pointer shrink-0"
+                            >
+                              {isMerging ? '合併中...' : '合併紀錄'}
+                            </button>
+                            {onlyInOrder && onCleanOrphanOrderEntry && (
+                              <button
+                                type="button"
+                                disabled={isMerging}
+                                onClick={async () => {
+                                  setMergingOrphan(orphan.orphanName);
+                                  try {
+                                    await onCleanOrphanOrderEntry(orphan.orphanName);
+                                  } finally {
+                                    setMergingOrphan(null);
+                                  }
+                                }}
+                                className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold transition-colors cursor-pointer shrink-0"
+                              >
+                                移除殘留
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

@@ -14,6 +14,7 @@ import {
 } from '../../services/scheduler';
 import { calculateEffectiveWorkHours, safeConfirm } from '../../utils/dateUtils';
 import workplaces from '../../config/workplaces.json';
+import { resolveEmployeeDisplayName } from '../../utils/scheduleIntegrity';
 
 interface ManagerPunchViewProps {
   currentMonthStart: Date;
@@ -69,9 +70,27 @@ export const ManagerPunchView: React.FC<ManagerPunchViewProps> = ({
   employees,
   schedules
 }) => {
-  const [events, setEvents] = useState<PunchEvent[]>([]);
+  const [rawEvents, setEvents] = useState<PunchEvent[]>([]);
   const [gpsConfigs, setGpsConfigs] = useState<Record<string, WorkplaceGpsConfig>>(
     DEFAULT_WORKPLACE_GPS_CONFIGS
+  );
+
+  const employeesById = useMemo(
+    () => new Map(employees.map(emp => [emp.id, emp])),
+    [employees]
+  );
+
+  const events = useMemo(
+    () =>
+      rawEvents.map(ev => {
+        if (!ev.employeeId) return ev;
+        const resolvedName = resolveEmployeeDisplayName(ev, employeesById);
+        if (resolvedName && resolvedName !== ev.employeeName) {
+          return { ...ev, employeeName: resolvedName };
+        }
+        return ev;
+      }),
+    [rawEvents, employeesById]
   );
   const [selectedEmployee, setSelectedEmployee] = useState<string>('ALL');
   const [onlyCurrentMonth, setOnlyCurrentMonth] = useState<boolean>(true);

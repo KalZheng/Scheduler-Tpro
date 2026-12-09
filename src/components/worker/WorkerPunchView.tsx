@@ -14,6 +14,7 @@ import {
   type WorkplaceGpsConfig
 } from '../../services/scheduler';
 import workplaces from '../../config/workplaces.json';
+import { matchesEmployee } from '../../utils/scheduleIntegrity';
 
 interface WorkerPunchViewProps {
   workerName: string;
@@ -87,11 +88,10 @@ export const WorkerPunchView: React.FC<WorkerPunchViewProps> = ({
 
   // Today's scheduled shifts for this worker
   const todayShifts = useMemo(() => {
-    const cleanName = workerName.trim().toLowerCase();
     return schedules.filter(
-      s => s.date === todayDateStr && s.employeeName.trim().toLowerCase() === cleanName
+      s => s.date === todayDateStr && matchesEmployee(s, { id: loggedInEmployee?.id, name: workerName })
     );
-  }, [schedules, todayDateStr, workerName]);
+  }, [schedules, todayDateStr, workerName, loggedInEmployee?.id]);
 
   const selectedStore = workplaces[0]?.name || '埔里酒廠門市';
 
@@ -253,11 +253,10 @@ export const WorkerPunchView: React.FC<WorkerPunchViewProps> = ({
 
   // Filter events belonging to this logged-in worker
   const workerEvents = useMemo(() => {
-    const cleanName = workerName.trim().toLowerCase();
     return allEvents.filter(
-      e => e.employeeName.trim().toLowerCase() === cleanName
+      e => matchesEmployee(e, { id: loggedInEmployee?.id, name: workerName })
     );
-  }, [allEvents, workerName]);
+  }, [allEvents, workerName, loggedInEmployee?.id]);
 
   // Evaluate current attendance state machine (active, breakOn) across the worker's events
   const punchState = useMemo(() => {
@@ -390,6 +389,7 @@ export const WorkerPunchView: React.FC<WorkerPunchViewProps> = ({
       }
 
       await addPunchEvent({
+        employeeId: loggedInEmployee?.id ?? null,
         employeeName: workerName.trim(),
         workplace: selectedStore,
         action,

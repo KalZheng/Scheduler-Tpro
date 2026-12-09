@@ -9,13 +9,22 @@ import {
   orderBy,
   setDoc,
   where,
-  getDocs
+  getDocs,
+  getDoc,
+  writeBatch
 } from 'firebase/firestore';
 import { db, isValidConfig } from '../firebase';
+import {
+  normalizeEmployeeName,
+  remapEmployeeOrder,
+  remapMarkedEmptyCells,
+  buildEmployeeIdBackfillPlan
+} from '../utils/scheduleIntegrity';
 
 export interface WorkSchedule {
   id: string;
   title: string;
+  employeeId?: string;
   employeeName: string;
   date: string; // "YYYY-MM-DD"
   workplace: string; // E.g., "台北總部"
@@ -36,6 +45,7 @@ export interface WorkSchedule {
 
 export interface WorkerAvailability {
   id: string;
+  employeeId?: string;
   employeeName: string;
   date: string; // "YYYY-MM-DD"
   workplace: string;
@@ -1218,8 +1228,12 @@ export const addEmployee = async (employee: Omit<Employee, 'id' | 'createdAt'>) 
     const employeesCollection = collection(db, 'employees');
     return await addDoc(employeesCollection, newEmp);
   } else {
+    const generatedId =
+      typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `emp-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
     const createdItem: Employee = {
-      id: Math.random().toString(36).substring(2, 9),
+      id: generatedId,
       ...newEmp
     };
     inMemoryDb.employees = [createdItem, ...inMemoryDb.employees];
@@ -1242,6 +1256,364 @@ export const updateEmployee = async (id: string, updates: Partial<Omit<Employee,
     });
     await saveDbForDate();
   }
+};
+
+export interface RenameEmployeeResult {
+  schedulesUpdated: number;
+  availabilitiesUpdated: number;
+  punchEventsUpdated: number;
+  orderUpdated: boolean;
+  markedCellsUpdated: boolean;
+}
+
+/**
+ * Cascades an employee rename (or merges an orphaned old name into an active employee)
+ * across schedules, availabilities, punch_events, employeeOrder, and markedEmptyCells.
+ */
+export const renameEmployeeReferences = async (
+  oldName: string,
+  newName: string,
+  targetEmployeeId?: string
+): Promise<RenameEmployeeResult> => {
+  const oldKey = normalizeEmployeeName(oldName);
+  const trimmedNew = newName.trim();
+  const emptyResult: RenameEmployeeResult = {
+    schedulesUpdated: 0,
+    availabilitiesUpdated: 0,
+    punchEventsUpdated: 0,
+    orderUpdated: false,
+    markedCellsUpdated: false
+  };
+
+  if (!oldKey || !trimmedNew || oldName.trim() === trimmedNew) {
+    return emptyResult;
+  }
+
+  let schedulesUpdated = 0;
+  let availabilitiesUpdated = 0;
+  let punchEventsUpdated = 0;
+  let orderUpdated = false;
+  let markedCellsUpdated = false;
+
+  const matchesOldOrId = (rec: { employeeId?: string | null; employeeName?: string }) => {
+    if (targetEmployeeId && rec.employeeId === targetEmployeeId) {
+      return rec.employeeName?.trim() !== trimmedNew;
+    }
+    return normalizeEmployeeName(rec.employeeName) === oldKey;
+  };
+
+  if (isValidConfig && db) {
+    const firestoreDb = db;
+    const pendingOps: ((batch: ReturnType<typeof writeBatch>) => void)[] = [];
+
+    const schedSnap = await getDocs(collection(firestoreDb, 'schedules'));
+    schedSnap.forEach((docSnap) => {
+      const data = docSnap.data() as Partial<WorkSchedule>;
+      if (matchesOldOrId(data)) {
+        const updatePayload: Record<string, unknown> = { employeeName: trimmedNew };
+        if (targetEmployeeId) updatePayload.employeeId = targetEmployeeId;
+        if (!data.title || normalizeEmployeeName(data.title) === oldKey) {
+          updatePayload.title = trimmedNew;
+        }
+        pendingOps.push((batch) => batch.update(doc(firestoreDb, 'schedules', docSnap.id), updatePayload));
+        schedulesUpdated++;
+      }
+    });
+
+    const availSnap = await getDocs(collection(firestoreDb, 'availabilities'));
+    availSnap.forEach((docSnap) => {
+      const data = docSnap.data() as Partial<WorkerAvailability>;
+      if (matchesOldOrId(data)) {
+        const updatePayload: Record<string, unknown> = { employeeName: trimmedNew };
+        if (targetEmployeeId) updatePayload.employeeId = targetEmployeeId;
+        pendingOps.push((batch) =>
+          batch.update(doc(firestoreDb, 'availabilities', docSnap.id), updatePayload)
+        );
+        availabilitiesUpdated++;
+      }
+    });
+
+    try {
+      const punchSnap = await getDocs(collection(firestoreDb, 'punch_events'));
+      punchSnap.forEach((docSnap) => {
+        const data = docSnap.data() as Partial<PunchEvent>;
+        if (matchesOldOrId(data)) {
+          const updatePayload: Record<string, unknown> = { employeeName: trimmedNew };
+          if (targetEmployeeId) updatePayload.employeeId = targetEmployeeId;
+          pendingOps.push((batch) =>
+            batch.update(doc(firestoreDb, 'punch_events', docSnap.id), updatePayload)
+          );
+          punchEventsUpdated++;
+        }
+      });
+    } catch (err) {
+      console.warn('Could not cascade rename to punch_events:', err);
+    }
+
+    // Commit in chunks of 450 (Firestore limit is 500 writes per batch)
+    const BATCH_LIMIT = 450;
+    for (let i = 0; i < pendingOps.length; i += BATCH_LIMIT) {
+      const batch = writeBatch(firestoreDb);
+      const chunk = pendingOps.slice(i, i + BATCH_LIMIT);
+      chunk.forEach((op) => op(batch));
+      await batch.commit();
+    }
+
+    // Update settings/global (employeeOrder & markedEmptyCells)
+    const globalRef = doc(firestoreDb, 'settings', 'global');
+    const globalSnap = await getDoc(globalRef);
+    if (globalSnap.exists()) {
+      const globalData = globalSnap.data();
+      const globalUpdates: Record<string, unknown> = {};
+
+      if (Array.isArray(globalData.employeeOrder)) {
+        const nextOrder = remapEmployeeOrder(globalData.employeeOrder, oldName, trimmedNew);
+        if (JSON.stringify(nextOrder) !== JSON.stringify(globalData.employeeOrder)) {
+          globalUpdates.employeeOrder = nextOrder;
+          orderUpdated = true;
+        }
+      }
+
+      if (globalData.markedEmptyCells && typeof globalData.markedEmptyCells === 'object') {
+        const { updated, changed } = remapMarkedEmptyCells(
+          globalData.markedEmptyCells,
+          oldName,
+          trimmedNew
+        );
+        if (changed) {
+          globalUpdates.markedEmptyCells = updated;
+          markedCellsUpdated = true;
+        }
+      }
+
+      if (Object.keys(globalUpdates).length > 0) {
+        await setDoc(globalRef, globalUpdates, { merge: true });
+      }
+    }
+
+    // Also update local punch cache if present
+    const localPunches = getLocalPunchEvents();
+    let localPunchChanged = false;
+    const nextLocalPunches = localPunches.map((ev) => {
+      if (matchesOldOrId(ev)) {
+        localPunchChanged = true;
+        return {
+          ...ev,
+          employeeName: trimmedNew,
+          ...(targetEmployeeId ? { employeeId: targetEmployeeId } : {})
+        };
+      }
+      return ev;
+    });
+    if (localPunchChanged) {
+      saveLocalPunchEvents(nextLocalPunches);
+    }
+  } else {
+    const affectedDates = new Set<string>();
+
+    inMemoryDb.schedules = inMemoryDb.schedules.map((s) => {
+      if (matchesOldOrId(s)) {
+        schedulesUpdated++;
+        if (s.date) affectedDates.add(s.date.substring(0, 7));
+        return {
+          ...s,
+          ...(targetEmployeeId ? { employeeId: targetEmployeeId } : {}),
+          employeeName: trimmedNew,
+          title: !s.title || normalizeEmployeeName(s.title) === oldKey ? trimmedNew : s.title
+        };
+      }
+      return s;
+    });
+
+    inMemoryDb.availabilities = inMemoryDb.availabilities.map((a) => {
+      if (matchesOldOrId(a)) {
+        availabilitiesUpdated++;
+        if (a.date) affectedDates.add(a.date.substring(0, 7));
+        return {
+          ...a,
+          ...(targetEmployeeId ? { employeeId: targetEmployeeId } : {}),
+          employeeName: trimmedNew
+        };
+      }
+      return a;
+    });
+
+    const nextOrder = remapEmployeeOrder(inMemoryDb.employeeOrder || [], oldName, trimmedNew);
+    if (JSON.stringify(nextOrder) !== JSON.stringify(inMemoryDb.employeeOrder || [])) {
+      inMemoryDb.employeeOrder = nextOrder;
+      orderUpdated = true;
+    }
+
+    const { updated: nextMarked, changed: markedChanged } = remapMarkedEmptyCells(
+      inMemoryDb.markedEmptyCells || {},
+      oldName,
+      trimmedNew
+    );
+    if (markedChanged) {
+      inMemoryDb.markedEmptyCells = nextMarked;
+      markedCellsUpdated = true;
+    }
+
+    const localPunches = getLocalPunchEvents();
+    const nextLocalPunches = localPunches.map((ev) => {
+      if (matchesOldOrId(ev)) {
+        punchEventsUpdated++;
+        return {
+          ...ev,
+          ...(targetEmployeeId ? { employeeId: targetEmployeeId } : {}),
+          employeeName: trimmedNew
+        };
+      }
+      return ev;
+    });
+    if (punchEventsUpdated > 0) {
+      saveLocalPunchEvents(nextLocalPunches);
+    }
+
+    if (affectedDates.size > 0) {
+      for (const monthStr of affectedDates) {
+        await saveDbForDate(`${monthStr}-01`);
+      }
+    } else {
+      await saveDbForDate();
+    }
+  }
+
+  return {
+    schedulesUpdated,
+    availabilitiesUpdated,
+    punchEventsUpdated,
+    orderUpdated,
+    markedCellsUpdated
+  };
+};
+
+/**
+ * Silently upgrades legacy schedules, availabilities, and punch events that lack `employeeId`
+ * whenever their `employeeName` unambiguously matches an existing Employee record.
+ * Never touches ambiguous or orphaned records.
+ */
+export const backfillEmployeeIdsQuietly = async (
+  employees: Employee[],
+  schedules: WorkSchedule[],
+  availabilities: WorkerAvailability[]
+): Promise<{ schedulesStamped: number; availabilitiesStamped: number; punchEventsStamped: number }> => {
+  let schedulesStamped = 0;
+  let availabilitiesStamped = 0;
+  let punchEventsStamped = 0;
+
+  if (isValidConfig && db) {
+    const firestoreDb = db;
+    const plan = buildEmployeeIdBackfillPlan(employees, schedules, availabilities, []);
+    const pendingOps: ((batch: ReturnType<typeof writeBatch>) => void)[] = [];
+
+    for (const item of plan.schedulesToStamp) {
+      pendingOps.push((batch) =>
+        batch.update(doc(firestoreDb, 'schedules', item.id), { employeeId: item.employeeId })
+      );
+      schedulesStamped++;
+    }
+
+    for (const item of plan.availabilitiesToStamp) {
+      pendingOps.push((batch) =>
+        batch.update(doc(firestoreDb, 'availabilities', item.id), { employeeId: item.employeeId })
+      );
+      availabilitiesStamped++;
+    }
+
+    const BATCH_LIMIT = 450;
+    for (let i = 0; i < pendingOps.length; i += BATCH_LIMIT) {
+      const batch = writeBatch(firestoreDb);
+      pendingOps.slice(i, i + BATCH_LIMIT).forEach((op) => op(batch));
+      await batch.commit();
+    }
+
+    // Backfill live Firestore punch_events in a separate isolated pass so stale localStorage entries never affect schedule batches
+    try {
+      const punchSnap = await getDocs(collection(firestoreDb, 'punch_events'));
+      const livePunches: PunchEvent[] = punchSnap.docs.map(docSnap => {
+        const data = docSnap.data();
+        return {
+          id: docSnap.id,
+          employeeId: data.employeeId ?? null,
+          employeeName: data.employeeName || '',
+          workplace: data.workplace || '',
+          action: data.action as PunchAction,
+          timestamp: data.timestamp || '',
+          date: data.date || '',
+          timeStr: data.timeStr || '',
+          createdAt: data.createdAt || 0
+        };
+      });
+      const punchPlan = buildEmployeeIdBackfillPlan(employees, [], [], livePunches);
+      const punchOps: ((batch: ReturnType<typeof writeBatch>) => void)[] = [];
+      for (const item of punchPlan.punchEventsToStamp) {
+        punchOps.push((batch) =>
+          batch.update(doc(firestoreDb, 'punch_events', item.id), { employeeId: item.employeeId })
+        );
+        punchEventsStamped++;
+      }
+      for (let i = 0; i < punchOps.length; i += BATCH_LIMIT) {
+        const batch = writeBatch(firestoreDb);
+        punchOps.slice(i, i + BATCH_LIMIT).forEach((op) => op(batch));
+        await batch.commit();
+      }
+    } catch (err) {
+      console.warn('Quiet punch_events employeeId backfill skipped:', err);
+    }
+  } else {
+    const localPunches = getLocalPunchEvents();
+    const plan = buildEmployeeIdBackfillPlan(employees, schedules, availabilities, localPunches);
+    if (
+      plan.schedulesToStamp.length === 0 &&
+      plan.availabilitiesToStamp.length === 0 &&
+      plan.punchEventsToStamp.length === 0
+    ) {
+      return { schedulesStamped, availabilitiesStamped, punchEventsStamped };
+    }
+
+    const affectedMonths = new Set<string>();
+    const schedIdMap = new Map(plan.schedulesToStamp.map(s => [s.id, s.employeeId]));
+    const availIdMap = new Map(plan.availabilitiesToStamp.map(a => [a.id, a.employeeId]));
+    const punchIdMap = new Map(plan.punchEventsToStamp.map(p => [p.id, p.employeeId]));
+
+    if (schedIdMap.size > 0) {
+      inMemoryDb.schedules = inMemoryDb.schedules.map(s => {
+        const empId = schedIdMap.get(s.id);
+        if (!empId) return s;
+        schedulesStamped++;
+        if (s.date) affectedMonths.add(s.date.substring(0, 7));
+        return { ...s, employeeId: empId };
+      });
+    }
+
+    if (availIdMap.size > 0) {
+      inMemoryDb.availabilities = inMemoryDb.availabilities.map(a => {
+        const empId = availIdMap.get(a.id);
+        if (!empId) return a;
+        availabilitiesStamped++;
+        if (a.date) affectedMonths.add(a.date.substring(0, 7));
+        return { ...a, employeeId: empId };
+      });
+    }
+
+    if (punchIdMap.size > 0) {
+      saveLocalPunchEvents(
+        localPunches.map(ev => {
+          const empId = punchIdMap.get(ev.id);
+          if (!empId) return ev;
+          punchEventsStamped++;
+          return { ...ev, employeeId: empId };
+        })
+      );
+    }
+
+    for (const monthStr of affectedMonths) {
+      await saveDbForDate(`${monthStr}-01`);
+    }
+  }
+
+  return { schedulesStamped, availabilitiesStamped, punchEventsStamped };
 };
 
 export const deleteEmployee = async (id: string) => {
@@ -1914,6 +2286,7 @@ export type PunchAction = 'in' | 'breakStart' | 'breakEnd' | 'out';
 
 export interface PunchEvent {
   id: string;
+  employeeId?: string | null;
   employeeName: string;
   workplace: string;
   action: PunchAction;
@@ -2103,6 +2476,7 @@ export const subscribeToPunchEvents = (callback: (events: PunchEvent[]) => void)
             const data = docSnap.data();
             items.push({
               id: docSnap.id,
+              employeeId: data.employeeId ?? null,
               employeeName: data.employeeName || '',
               workplace: data.workplace || '',
               action: data.action as PunchAction,
@@ -2149,6 +2523,7 @@ export const addPunchEvent = async (
   if (isValidConfig && db) {
     try {
       await setDoc(doc(db, 'punch_events', newEvent.id), {
+        employeeId: newEvent.employeeId ?? null,
         employeeName: newEvent.employeeName,
         workplace: newEvent.workplace,
         action: newEvent.action,

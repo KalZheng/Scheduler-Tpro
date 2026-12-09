@@ -540,10 +540,13 @@ export const ManagerGridView: React.FC<ManagerGridViewProps> = ({
                                     <div key={avail.id} className="text-xs py-1 px-1 border border-emerald-500/50 bg-[#E8F5E9] text-[#1B5E20] font-bold rounded-lg relative group/availCard flex flex-col justify-center items-center shadow-2xs transition-all hover:shadow-sm" title={`可用時段: ${avail.startTime}-${avail.endTime}${avail.workplace ? ` @ 📍 ${avail.workplace}` : ''}${cleanNote ? ` | 📝 備註: ${cleanNote}` : ''}`}>
                                       <div className="text-[11px] font-mono font-black tracking-tight leading-none text-emerald-900">{avail.startTime}-{avail.endTime}</div>
                                       {cleanNote && <div className="text-[9.5px] font-medium text-emerald-800 opacity-95 mt-1 leading-tight break-words line-clamp-2 max-w-[88px]">({cleanNote})</div>}
-                                      {avail.confirmed && <span className="text-[8.5px] bg-blue-100 text-blue-800 border border-blue-200 px-1 py-0.2 rounded font-bold mt-0.5 leading-none">✓ 已排班</span>}
-                                      <button onClick={(e) => { e.stopPropagation(); handleInstantAssign(avail); }} className="absolute inset-0 bg-[#2E7D32]/95 text-white rounded-lg flex items-center justify-center gap-1 opacity-0 group-hover/availCard:opacity-100 transition-opacity text-xs font-extrabold cursor-pointer shadow-md">
-                                        <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" /></svg>直接排
-                                      </button>
+                                      {avail.confirmed ? (
+                                        <span className="text-[8.5px] bg-blue-100 text-blue-800 border border-blue-200 px-1 py-0.2 rounded font-bold mt-0.5 leading-none">✓ 已排班</span>
+                                      ) : (
+                                        <button onClick={(e) => { e.stopPropagation(); handleInstantAssign(avail); }} className="absolute inset-0 bg-[#2E7D32]/95 text-white rounded-lg flex items-center justify-center gap-1 opacity-0 group-hover/availCard:opacity-100 transition-opacity text-xs font-extrabold cursor-pointer shadow-md">
+                                          <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" /></svg>直接排
+                                        </button>
+                                      )}
                                     </div>
                                   );
                                 })}
