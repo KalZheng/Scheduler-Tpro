@@ -76,6 +76,9 @@ git push origin puli-production
 echo "🏗️ Building and deploying puli-production..."
 bun run build
 
+echo "⏳ Cooling down 5s before next FTP session..."
+sleep 5
+
 # ----------------------------------------------------
 # Step 2: Jinan Production (濟南店)
 # ----------------------------------------------------

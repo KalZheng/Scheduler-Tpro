@@ -373,6 +373,19 @@ export default defineConfig({
   // Base path for GitHub Pages: https://kalzheng.github.io/Scheduler-Tpro/
   base: '/Scheduler-Tpro/',
   plugins: [react(), tailwindcss(), localDbPlugin()],
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: 'vendor-react', test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/, priority: 30 },
+            { name: 'vendor-firebase', test: /node_modules[\\/](firebase|@firebase)[\\/]/, priority: 25 },
+            { name: 'vendor-excel', test: /node_modules[\\/](xlsx-js-style|xlsx|jszip)[\\/]/, priority: 20 }
+          ]
+        }
+      }
+    }
+  },
   server: {
     host: '127.0.0.1',
     port: 8080,
