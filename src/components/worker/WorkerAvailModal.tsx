@@ -307,7 +307,7 @@ export const WorkerAvailModal: React.FC<WorkerAvailModalProps> = ({
                       const len = timeSlots.length;
                       if (len > 0) {
                         ticks.push({ label: timeSlots[0], idx: 0 });
-                        const step = len <= 10 ? 1 : len <= 20 ? 2 : len <= 40 ? 4 : 6;
+                        const step = len <= 12 ? 2 : len <= 28 ? 4 : len <= 60 ? 8 : 12;
                         for (let i = step; i < len - 1; i += step) {
                           if (len - 1 - i >= step / 2) {
                             ticks.push({ label: timeSlots[i], idx: i });
