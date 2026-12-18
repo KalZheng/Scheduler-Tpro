@@ -288,6 +288,10 @@ function App() {
   });
   const [exportStartDate, setExportStartDate] = useState<string>('');
   const [exportEndDate, setExportEndDate] = useState<string>('');
+  const [exportWorkerComments, setExportWorkerComments] = useState<boolean>(() => {
+    const saved = localStorage.getItem('scheduler_export_worker_comments');
+    return saved === null ? true : saved === 'true';
+  });
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [modalMode, setModalMode] = useState<'create' | 'edit'>('create');
@@ -2024,7 +2028,8 @@ function App() {
       markedEmptyCells,
       getDayNote,
       erpDays,
-      filenamePrefix
+      filenamePrefix,
+      includeWorkerComments: exportWorkerComments
     });
   };
 
@@ -2120,7 +2125,8 @@ function App() {
       markedEmptyCells,
       getDayNote,
       erpDays,
-      filenamePrefix
+      filenamePrefix,
+      includeWorkerComments: exportWorkerComments
     });
     if (!result) return;
 
@@ -2238,18 +2244,16 @@ function App() {
     <div className="min-h-screen text-[#3E2723] font-sans pb-12">
       {/* Sticky Top Header Bar - Constant Height */}
       <header
-        className={`sticky top-0 z-40 w-full transition-all duration-300 ease-out ${
-          isScrolled
+        className={`sticky top-0 z-40 w-full transition-all duration-300 ease-out ${isScrolled
             ? 'bg-[#FAF7F2]/95 backdrop-blur-md border-b border-[#DAC0A3]/60 shadow-md py-3 px-4 md:px-8'
             : 'bg-transparent py-4 md:py-6 px-4 md:px-8'
-        }`}
+          }`}
       >
         <div
-          className={`max-w-7xl mx-auto transition-all duration-300 ease-out flex flex-col md:flex-row justify-between items-start md:items-center gap-4 ${
-            isScrolled
+          className={`max-w-7xl mx-auto transition-all duration-300 ease-out flex flex-col md:flex-row justify-between items-start md:items-center gap-4 ${isScrolled
               ? 'bg-transparent p-4 md:p-5 rounded-none border-transparent shadow-none'
               : 'bg-white/70 p-6 md:p-8 rounded-2xl border border-[#DAC0A3]/50 backdrop-blur-md shadow-sm relative overflow-hidden'
-          }`}
+            }`}
         >
           {/* Background blur circle when at top */}
           {!isScrolled && (
@@ -2371,11 +2375,10 @@ function App() {
                     <button
                       type="button"
                       onClick={() => setWorkerTab('availability')}
-                      className={`px-4 py-2 rounded-lg text-xs sm:text-sm font-extrabold transition-all cursor-pointer flex items-center gap-1.5 ${
-                        workerTab === 'availability'
+                      className={`px-4 py-2 rounded-lg text-xs sm:text-sm font-extrabold transition-all cursor-pointer flex items-center gap-1.5 ${workerTab === 'availability'
                           ? 'bg-[#245f47] text-white shadow-sm'
                           : 'text-[#315a48] hover:bg-white'
-                      }`}
+                        }`}
                     >
                       <span>📅</span>
                       <span>登記可用時間</span>
@@ -2383,11 +2386,10 @@ function App() {
                     <button
                       type="button"
                       onClick={() => setWorkerTab('punch')}
-                      className={`px-4 py-2 rounded-lg text-xs sm:text-sm font-extrabold transition-all cursor-pointer flex items-center gap-1.5 ${
-                        workerTab === 'punch'
+                      className={`px-4 py-2 rounded-lg text-xs sm:text-sm font-extrabold transition-all cursor-pointer flex items-center gap-1.5 ${workerTab === 'punch'
                           ? 'bg-[#245f47] text-white shadow-sm'
                           : 'text-[#315a48] hover:bg-white'
-                      }`}
+                        }`}
                     >
                       <span>⏱️</span>
                       <span>員工打卡</span>
@@ -2574,6 +2576,7 @@ function App() {
                         <span className="text-sm">⚡</span> 程式規則自動排班
                       </button>
 
+                      {/* Hidden: AI 智慧排班 (Gemini) button
                       <button
                         type="button"
                         onClick={() => setIsAutoScheduleModalOpen(true)}
@@ -2582,6 +2585,7 @@ function App() {
                       >
                         <span className="text-sm">🤖</span> AI 智慧排班 (Gemini)
                       </button>
+                      */}
 
                       <div className="w-px h-6 bg-[#DAC0A3]/40 hidden sm:block"></div>
 
@@ -2601,6 +2605,31 @@ function App() {
                           className="bg-white border border-[#DAC0A3]/50 rounded px-2.5 py-1.5 outline-none font-mono text-xs text-[#3E2723] focus:border-[#795548]"
                         />
                       </div>
+                      <label
+                        className="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-[#DAC0A3]/60 bg-white/80 hover:bg-white text-xs font-bold text-[#5D4037] cursor-pointer select-none transition-colors shadow-xs"
+                        title="切換是否在匯出的 Excel 排班表中包含夥伴填寫的備註"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={exportWorkerComments}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setExportWorkerComments(checked);
+                            localStorage.setItem('scheduler_export_worker_comments', String(checked));
+                          }}
+                          className="sr-only"
+                        />
+                        <span
+                          className={`relative inline-flex h-4.5 w-8 shrink-0 items-center rounded-full transition-colors ${exportWorkerComments ? 'bg-emerald-600' : 'bg-[#DAC0A3]/80'
+                            }`}
+                        >
+                          <span
+                            className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform ${exportWorkerComments ? 'translate-x-4' : 'translate-x-0.5'
+                              }`}
+                          />
+                        </span>
+                        <span>匯出夥伴備註</span>
+                      </label>
                       <button
                         onClick={handleExportToExcel}
                         className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs px-4.5 py-2.5 rounded-xl transition-all shadow-md shadow-emerald-600/10 hover:shadow-emerald-600/20 hover:-translate-y-0.5 active:translate-y-0 flex items-center gap-1.5 cursor-pointer border border-emerald-600/30"
