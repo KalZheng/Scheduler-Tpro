@@ -17,6 +17,7 @@ interface GenerateExcelParams {
   filenamePrefix?: string;
   customPrefix?: string;
   storeName?: string;
+  includeWorkerComments?: boolean;
 }
 
 export const generateExcelWorkbook = ({
@@ -31,7 +32,8 @@ export const generateExcelWorkbook = ({
   erpDays = [1, 3, 5],
   filenamePrefix,
   customPrefix,
-  storeName
+  storeName,
+  includeWorkerComments = true
 }: GenerateExcelParams): { wb: XLSX.WorkBook; filename: string } | null => {
   if (!exportStartDate || !exportEndDate) {
     alert('請先選擇匯出的日期範圍。');
@@ -126,11 +128,12 @@ export const generateExcelWorkbook = ({
       }
 
       return empSchedules.map(sched => {
-        const workerNote = (sched.workerNotes !== undefined && sched.workerNotes !== '')
+        const rawWorkerNote = (sched.workerNotes !== undefined && sched.workerNotes !== '')
           ? sched.workerNotes.trim()
           : getCleanNote(sched.notes);
         const managerNote = getManagerNote(sched);
-        const cleanManagerNote = (managerNote && managerNote === workerNote) ? '' : managerNote;
+        const cleanManagerNote = (managerNote && managerNote === rawWorkerNote) ? '' : managerNote;
+        const workerNote = includeWorkerComments ? rawWorkerNote : '';
         const combinedNotes = [cleanManagerNote, workerNote].filter(Boolean).join('; ');
         return combinedNotes
           ? `${sched.startTime}-${sched.endTime}\n(${combinedNotes})`
