@@ -155,7 +155,7 @@ export function useScheduleData() {
     }
 
     const slots: string[] = [];
-    for (let min = startMinutes; min <= endMinutes; min += 30) {
+    for (let min = startMinutes; min <= endMinutes; min += 15) {
       const adjustedMin = min % (24 * 60);
       const h = Math.floor(adjustedMin / 60).toString().padStart(2, '0');
       const m = (adjustedMin % 60).toString().padStart(2, '0');
