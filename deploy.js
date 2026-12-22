@@ -175,11 +175,24 @@ async function deploy() {
             `📊 Assets summary: uploaded ${uploadedCount} (${(uploadedBytes / 1024).toFixed(1)} kB), skipped ${skippedCount} (${(skippedBytes / 1024).toFixed(1)} kB)`
         );
 
-        // 3. Upload index.html to a temp file
-        console.log("📄 Uploading index.html to a temp file...");
-        await runStep("Upload index.html.new", async (c) => {
+        // 3. Upload index.html to a temp file and verify its remote byte size before swapping
+        const localIndexPath = path.join(LOCAL_DIST_DIR, "index.html");
+        const localIndexSize = fs.statSync(localIndexPath).size;
+        if (localIndexSize === 0) {
+            throw new Error("Local dist/index.html is empty (0 bytes); aborting deploy.");
+        }
+
+        console.log(`📄 Uploading index.html to a temp file (${localIndexSize} bytes)...`);
+        await runStep("Upload & verify index.html.new", async (c) => {
             await c.cd(REMOTE_ROOT);
-            await c.uploadFrom(path.join(LOCAL_DIST_DIR, "index.html"), tempIndexName);
+            await c.uploadFrom(localIndexPath, tempIndexName);
+            const list = await c.list(REMOTE_ROOT);
+            const uploaded = list.find((item) => item.name === tempIndexName);
+            if (!uploaded || uploaded.size !== localIndexSize) {
+                throw new Error(
+                    `Uploaded ${tempIndexName} size mismatch (remote: ${uploaded?.size ?? "missing"}, local: ${localIndexSize})`
+                );
+            }
         });
 
         // --- SWAP PHASE (fast — switches live traffic to the new hashed assets) ---
@@ -188,24 +201,32 @@ async function deploy() {
         await runStep("Swap index.html", async (c, attempt) => {
             await c.cd(REMOTE_ROOT);
             const list = await c.list(REMOTE_ROOT);
-            const names = new Set(list.map((item) => item.name));
+            const byName = new Map(list.map((item) => [item.name, item]));
+            const newFile = byName.get(tempIndexName);
+            const liveFile = byName.get("index.html");
 
-            if (!names.has(tempIndexName)) {
-                if (attempt > 1 && names.has("index.html")) {
+            if (!newFile) {
+                if (attempt > 1 && liveFile && liveFile.size === localIndexSize) {
                     // Already swapped before a disconnect on the previous attempt
                     return;
                 }
                 throw new Error(`${tempIndexName} not found in ${REMOTE_ROOT}; cannot swap.`);
             }
 
-            if (names.has("index.html.old")) {
+            if (newFile.size !== localIndexSize) {
+                throw new Error(
+                    `Refusing to swap ${tempIndexName}: remote size ${newFile.size} !== local size ${localIndexSize}`
+                );
+            }
+
+            if (byName.has("index.html.old")) {
                 await c.remove("index.html.old");
             }
-            if (names.has("index.html")) {
+            if (liveFile) {
                 await c.rename("index.html", "index.html.old");
             }
             await c.rename(tempIndexName, "index.html");
-            await c.remove("index.html.old").catch(() => { });
+            await c.remove("index.html.old").catch(() => {});
         });
 
         // --- CLEANUP PHASE (non-fatal — remove old unused hashed assets) ---
