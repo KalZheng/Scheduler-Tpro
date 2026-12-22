@@ -54,15 +54,6 @@ async function createConnectedClient() {
     return client;
 }
 
-async function pathExists(client, parentDir, name) {
-    try {
-        const list = await client.list(parentDir);
-        return list.some((item) => item.name === name);
-    } catch {
-        return false;
-    }
-}
-
 async function deploy() {
     validatePreflight();
 
@@ -95,7 +86,7 @@ async function deploy() {
         for (let attempt = 1; attempt <= MAX_STEP_ATTEMPTS; attempt++) {
             try {
                 const c = await ensureConnected();
-                return await fn(c);
+                return await fn(c, attempt);
             } catch (err) {
                 lastErr = err;
                 resetConnection();
@@ -114,7 +105,7 @@ async function deploy() {
         console.log(
             `🔌 Connecting to InfinityFree via FTP (${process.env.FTP_HOST} -> ${remoteAppDir}, Firebase: ${process.env.VITE_FIREBASE_PROJECT_ID || "n/a"})...`
         );
-        await runStep("Initial FTP connect", async () => {});
+        await runStep("Initial FTP connect", async () => { });
 
         // --- UPLOAD PHASE (live site remains untouched because new assets have new hashes) ---
 
@@ -194,13 +185,27 @@ async function deploy() {
         // --- SWAP PHASE (fast — switches live traffic to the new hashed assets) ---
 
         console.log("🔁 Swapping in new index.html...");
-        await runStep("Swap index.html", async (c) => {
+        await runStep("Swap index.html", async (c, attempt) => {
             await c.cd(REMOTE_ROOT);
-            if (await pathExists(c, REMOTE_ROOT, tempIndexName)) {
-                await c.rename("index.html", "index.html.old").catch(() => {});
-                await c.rename(tempIndexName, "index.html");
-                await c.remove("index.html.old").catch(() => {});
+            const list = await c.list(REMOTE_ROOT);
+            const names = new Set(list.map((item) => item.name));
+
+            if (!names.has(tempIndexName)) {
+                if (attempt > 1 && names.has("index.html")) {
+                    // Already swapped before a disconnect on the previous attempt
+                    return;
+                }
+                throw new Error(`${tempIndexName} not found in ${REMOTE_ROOT}; cannot swap.`);
             }
+
+            if (names.has("index.html.old")) {
+                await c.remove("index.html.old");
+            }
+            if (names.has("index.html")) {
+                await c.rename("index.html", "index.html.old");
+            }
+            await c.rename(tempIndexName, "index.html");
+            await c.remove("index.html.old").catch(() => { });
         });
 
         // --- CLEANUP PHASE (non-fatal — remove old unused hashed assets) ---
