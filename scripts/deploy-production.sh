@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-set -e
+set -euo pipefail
+
+# Optional target: all (default), puli, or jinan
+TARGET="${1:-all}"
 
 # Ensure git committer identity is present
 export GIT_COMMITTER_NAME="${GIT_COMMITTER_NAME:-Kal Zheng}"
@@ -19,9 +22,9 @@ handle_error() {
   echo "❌ ========================================================"
   local current_branch
   current_branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "unknown")
-  echo "📍 Current Branch: $current_branch"
+  echo "📍 Branch where error occurred: $current_branch"
   echo ""
-  
+
   # Check if in the middle of a merge conflict
   if [ -d ".git" ] && [ -f ".git/MERGE_HEAD" ]; then
     echo "⚠️  A Git Merge Conflict occurred on '$current_branch'!"
@@ -32,15 +35,48 @@ handle_error() {
     echo "💡 What happened:"
     echo "   - The script stopped immediately (safe exit)."
     echo "   - Subsequent branches were NOT deployed."
-    echo "   - To return to master at any time, run:"
-    echo "     git checkout master"
+    if [ "$current_branch" != "master" ]; then
+      echo "   - Returning you safely to 'master'..."
+      git checkout master >/dev/null 2>&1 || true
+    fi
   fi
   echo "❌ ========================================================"
   exit "$exit_code"
 }
 
+load_branch_env() {
+  local branch="$1"
+  local env_file=".env.${branch}"
+  if [ ! -f "$env_file" ]; then
+    echo "❌ Error: Missing environment file '$env_file' for branch '$branch'."
+    echo "   Refusing to deploy with a stale .env.local."
+    exit 1
+  fi
+  cp "$env_file" .env.local
+  echo "✅ Verified & loaded $env_file -> .env.local"
+}
+
+deploy_branch() {
+  local branch="$1"
+  local label="$2"
+
+  echo ""
+  echo "=========================================="
+  echo "📦 Deploying $branch ($label)"
+  echo "=========================================="
+  git checkout "$branch"
+  load_branch_env "$branch"
+  git pull origin "$branch" || echo "⚠️  Warning: git pull origin $branch failed, continuing with local branch."
+  echo "🔀 Merging master into $branch..."
+  git merge master --no-edit
+  echo "⬆️ Pushing $branch to origin..."
+  git push origin "$branch"
+  echo "🏗️ Building and deploying $branch..."
+  bun run build
+}
+
 echo "🚀 =========================================="
-echo "🚀 Starting Production Multi-Branch Deploy"
+echo "🚀 Starting Production Multi-Branch Deploy (target: $TARGET)"
 echo "🚀 =========================================="
 
 # 1. Ensure working directory is clean before starting
@@ -58,43 +94,29 @@ if [ "$CURRENT_BRANCH" != "master" ]; then
 fi
 
 echo "🔄 Pulling latest master..."
-git pull origin master || true
+git pull origin master || echo "⚠️  Warning: git pull origin master failed, continuing with local master."
 
-# ----------------------------------------------------
-# Step 1: Puli Production (埔里酒廠)
-# ----------------------------------------------------
-echo ""
-echo "=========================================="
-echo "📦 [1/2] Deploying puli-production"
-echo "=========================================="
-git checkout puli-production
-git pull origin puli-production || true
-echo "🔀 Merging master into puli-production..."
-git merge master --no-edit
-echo "⬆️ Pushing puli-production to origin..."
-git push origin puli-production
-echo "🏗️ Building and deploying puli-production..."
-bun run build
+# 3. Deploy requested target(s)
+case "$TARGET" in
+  all)
+    deploy_branch "puli-production" "埔里酒廠"
+    echo "⏳ Cooling down 5s before next FTP session..."
+    sleep 5
+    deploy_branch "jinan-production" "濟南店"
+    ;;
+  puli)
+    deploy_branch "puli-production" "埔里酒廠"
+    ;;
+  jinan)
+    deploy_branch "jinan-production" "濟南店"
+    ;;
+  *)
+    echo "❌ Unknown target '$TARGET'. Use: all (default), puli, or jinan."
+    exit 1
+    ;;
+esac
 
-# ----------------------------------------------------
-# Step 2: Jinan Production (濟南店)
-# ----------------------------------------------------
-echo ""
-echo "=========================================="
-echo "📦 [2/2] Deploying jinan-production"
-echo "=========================================="
-git checkout jinan-production
-git pull origin jinan-production || true
-echo "🔀 Merging master into jinan-production..."
-git merge master --no-edit
-echo "⬆️ Pushing jinan-production to origin..."
-git push origin jinan-production
-echo "🏗️ Building and deploying jinan-production..."
-bun run build
-
-# ----------------------------------------------------
-# Step 3: Return to Master
-# ----------------------------------------------------
+# 4. Return to master
 echo ""
 echo "=========================================="
 echo "🔄 Returning to master branch"
@@ -103,5 +125,5 @@ git checkout master
 
 echo ""
 echo "🎉 ========================================================"
-echo "🎉 All production branches successfully deployed to FTP!"
+echo "🎉 Production deployment ($TARGET) completed successfully!"
 echo "🎉 ========================================================"
